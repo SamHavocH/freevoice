@@ -241,9 +241,46 @@ Nada fora de `crates/signal` pode saber qual implementação está ativa.
     converges`: Text chega antes do Join, fica retido, aplica os dois na ordem certa quando o Join
     chega).
 
-  **Ainda falta pro M3:** `AudioMesh` e `mixer` ainda não ligados ao pipeline de
-  captura/encode/decode/playback — mesma ressalva do M2, fiação de I/O é trabalho de `app`. Esse é
-  o principal pedaço que falta agora pro M3 fechar de verdade.
+  **`crates/app` agora existe e liga tudo** — ver seção própria abaixo. Isso fecha a fiação que
+  faltava pro M2 e pro M3, mas com uma ressalva grande: **nada disso foi verificado rodando de
+  verdade.**
+
+## `crates/app` — estado da fiação (⚠️ não verificado além de compilar)
+
+Escrito em 2026-08-13. Compila limpo (`cargo build -p corrente-app`, `cargo clippy` limpo), mas
+**eu não consigo rodar a UI nem testar hardware neste ambiente** — nenhuma linha abaixo foi
+confirmada funcionando de verdade. Trate como "fiação plausível que precisa de um humano pra
+validar", não como "funciona".
+
+- `session::Session` — junta identidade (`SigningKey` gerada), `RoomSession`, `AudioMesh`, dois
+  sockets UDP (um pra mensagens de sala, outro pra áudio) e a `LocalSignaling`. `create_room` cria
+  sala nova; `join_room` entra numa existente a partir de `(RoomId, PeerId do dono)`.
+  `connect_to_peer` negocia via `connection::establish_with_upgrade` (path de mensagens, pode
+  relayar) e `connection::establish_direct` (path de áudio, só direto — ver `audio_mesh`), registra
+  os links resultantes.
+- `audio_session.rs` — ponte entre o `cpal` de `corrente_audio` (roda na própria thread de callback
+  do SO, não pode atravessar fronteira async) e tasks tokio: `spawn_capture_bridge`/`spawn_playback`
+  fazem a ponte de canal; `run_outbound` puxa frame capturado → AEC → VAD → Opus → manda pro mesh;
+  `run_inbound` decodifica cada frame de cada peer com seu próprio `InboundPipeline` (estado do
+  decoder Opus é por remetente) e manda pra playback.
+  **Limitação conhecida**: `run_inbound` decodifica e repassa um frame de cada vez, não faz mixagem
+  de múltiplos falantes numa janela de tempo — precisa de um jitter buffer/agendador de saída que
+  não existe ainda. Com um frame só, `mixer::mix` é passthrough (comportamento documentado nos
+  próprios testes do mixer), então na prática hoje é "quem chegar primeiro nesse tick é ouvido", não
+  mixagem de verdade.
+- `main.rs` — UI Dioxus real: botão "Criar sala" (sobe sua própria `LocalSignalingServer` dev-only)
+  ou formulário "Entrar em sala" manual (endereço de signaling + room id + owner id em hex — **não
+  tem decodificação de link de convite ainda**, é cru de propósito por enquanto). Lista de mensagens
+  renderiza a partir do log de sala de verdade (`refresh_log`), mantida em dia por uma task de
+  recebimento em loop. Tasks de áudio sobem junto com a sessão.
+
+**O que precisa de verificação humana antes disso contar como "funciona":**
+1. `cargo run -p corrente-app` (ou `dx serve`) realmente abre uma janela e renderiza.
+2. Duas instâncias reais conseguem se enxergar (uma cria sala, outra entra com os dados certos).
+3. Áudio captura e toca de verdade num fone (critério de aceite do M2: latência boca-a-ouvido).
+4. Texto chega dos dois lados e aparece na lista.
+
+Nenhum desses 4 pontos foi testado nesta sessão.
 - **M4**: não iniciado.
 
 ## Notas de ambiente (Windows)
