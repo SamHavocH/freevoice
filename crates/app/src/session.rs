@@ -56,10 +56,14 @@ fn advertisable(addr: SocketAddr) -> SocketAddr {
 
 pub struct Session {
     self_id: PeerId,
-    signaling: LocalSignaling,
+    /// Shared for the same reason as the sockets below: connecting to a
+    /// peer can take up to `connection::OFFER_WAIT_TIMEOUT` (30s) per
+    /// attempt, and that network exchange must run *without* holding
+    /// `Session`'s own lock — see `ConnectHandles`'s doc comment.
+    signaling: Arc<LocalSignaling>,
     room: RoomSession,
     /// Shared so the audio send/receive tasks (see `audio_session.rs`) can
-    /// hold their own handle while `connect_to_peer` still registers new
+    /// hold their own handle while a connect attempt still registers new
     /// peers as they're negotiated.
     audio_mesh: Arc<Mutex<AudioMesh>>,
     /// Shared for the same reason as `audio_socket`: the room-message
@@ -111,7 +115,7 @@ impl Session {
         let audio_mesh = Arc::new(Mutex::new(AudioMesh::new(self_id)));
         Ok(Self {
             self_id,
-            signaling,
+            signaling: Arc::new(signaling),
             room: room_session,
             audio_mesh,
             room_socket: Arc::new(room_socket),
@@ -145,6 +149,27 @@ impl Session {
         self.room_socket.clone()
     }
 
+    /// Everything a connect attempt needs, cloned out of a briefly-locked
+    /// `Session` so the actual network exchange (`connect_to_peer`, up to
+    /// ~30s per attempt) can run *without* holding the session lock at
+    /// all. An earlier version had `connect_to_peer` as a `&mut self`
+    /// method held across that whole exchange — a real live test showed
+    /// exactly the failure mode this causes: while one side's connect
+    /// attempt was in flight, `send_text` on the same session sat blocked
+    /// on `.lock().await` with no error and no message ever appearing,
+    /// the same shape of bug as the receive-loop deadlock fixed earlier.
+    /// Only applying the *result* (`apply_room_link`) needs the lock, and
+    /// only briefly.
+    pub fn connect_handles(&self) -> ConnectHandles {
+        ConnectHandles {
+            self_id: self.self_id,
+            signaling: self.signaling.clone(),
+            room_socket: self.room_socket.clone(),
+            audio_socket: self.audio_socket.clone(),
+            audio_mesh: self.audio_mesh.clone(),
+        }
+    }
+
     /// Posts our own `Join` and broadcasts it — needed before posting
     /// `Text` unless we're the room's owner (who's a member from creation).
     pub async fn join(&mut self) -> Result<()> {
@@ -163,63 +188,10 @@ impl Session {
         Ok(())
     }
 
-    /// Establishes connectivity to `peer_id`: the room-message path (which
-    /// may end up relayed) and, best-effort, the real-time audio path
-    /// (direct-only — see `audio_mesh`'s docs on why relay isn't offered
-    /// for live voice). A peer the audio leg fails for still gets text.
-    pub async fn connect_to_peer(
-        &mut self,
-        peer_id: PeerId,
-        assumed_rtt: Duration,
-        relay_addr: Option<SocketAddr>,
-    ) -> Result<ConnectionPath> {
-        let room_local_addr = advertisable(self.room_socket.local_addr()?);
-        let established = connection::establish_with_upgrade(
-            &self.signaling,
-            self.room_socket.as_ref(),
-            EstablishParams {
-                self_id: self.self_id,
-                peer_id,
-                local_candidate: room_local_addr,
-                assumed_rtt,
-                nonce: rand::random(),
-                relay_addr,
-            },
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("connect to peer failed: {e}"))?;
-
-        let room_link = match established.path {
-            ConnectionPath::Direct | ConnectionPath::DirectIpv6 => {
-                let addr = established
-                    .peer_addr
-                    .context("direct path must carry a peer address")?;
-                PeerLink::Direct(addr)
-            }
-            ConnectionPath::Relayed => {
-                let addr = relay_addr.context("relayed path requires a relay address")?;
-                PeerLink::Relayed(addr)
-            }
-        };
-        self.room.set_link(peer_id, room_link);
-
-        let audio_local_addr = advertisable(self.audio_socket.local_addr()?);
-        if let Ok(audio_established) = connection::establish_direct(
-            &self.signaling,
-            self.audio_socket.as_ref(),
-            peer_id,
-            audio_local_addr,
-            assumed_rtt,
-            rand::random(),
-        )
-        .await
-        {
-            if let Some(addr) = audio_established.peer_addr {
-                self.audio_mesh.lock().await.set_peer(peer_id, addr);
-            }
-        }
-
-        Ok(established.path)
+    /// Registers the room-message link resulting from a connect attempt
+    /// done via `connect_to_peer` — the lock-holding half of that split.
+    pub fn apply_room_link(&mut self, peer_id: PeerId, link: PeerLink) {
+        self.room.set_link(peer_id, link);
     }
 
     /// Applies one inbound room-message datagram already read off the wire.
@@ -235,4 +207,78 @@ impl Session {
         self.room.receive_bytes(bytes)?;
         Ok(())
     }
+}
+
+/// See `Session::connect_handles`.
+pub struct ConnectHandles {
+    pub self_id: PeerId,
+    signaling: Arc<LocalSignaling>,
+    room_socket: Arc<UdpSocket>,
+    audio_socket: Arc<UdpSocket>,
+    audio_mesh: Arc<Mutex<AudioMesh>>,
+}
+
+/// Establishes connectivity to `peer_id`: the room-message path (which may
+/// end up relayed) and, best-effort, the real-time audio path (direct-only
+/// — see `audio_mesh`'s docs on why relay isn't offered for live voice). A
+/// peer the audio leg fails for still gets text.
+///
+/// Deliberately a free function, not a `Session` method: it must not hold
+/// the session lock for its ~30s-per-attempt duration (see
+/// `Session::connect_handles`). Returns the path and the room `PeerLink`
+/// the caller should apply via `Session::apply_room_link` — the audio leg
+/// applies itself directly, since `audio_mesh` has its own independent
+/// lock and was never part of the problem.
+pub async fn connect_to_peer(
+    handles: &ConnectHandles,
+    peer_id: PeerId,
+    assumed_rtt: Duration,
+    relay_addr: Option<SocketAddr>,
+) -> Result<(ConnectionPath, PeerLink)> {
+    let room_local_addr = advertisable(handles.room_socket.local_addr()?);
+    let established = connection::establish_with_upgrade(
+        handles.signaling.as_ref(),
+        handles.room_socket.as_ref(),
+        EstablishParams {
+            self_id: handles.self_id,
+            peer_id,
+            local_candidate: room_local_addr,
+            assumed_rtt,
+            nonce: rand::random(),
+            relay_addr,
+        },
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("connect to peer failed: {e}"))?;
+
+    let room_link = match established.path {
+        ConnectionPath::Direct | ConnectionPath::DirectIpv6 => {
+            let addr = established
+                .peer_addr
+                .context("direct path must carry a peer address")?;
+            PeerLink::Direct(addr)
+        }
+        ConnectionPath::Relayed => {
+            let addr = relay_addr.context("relayed path requires a relay address")?;
+            PeerLink::Relayed(addr)
+        }
+    };
+
+    let audio_local_addr = advertisable(handles.audio_socket.local_addr()?);
+    if let Ok(audio_established) = connection::establish_direct(
+        handles.signaling.as_ref(),
+        handles.audio_socket.as_ref(),
+        peer_id,
+        audio_local_addr,
+        assumed_rtt,
+        rand::random(),
+    )
+    .await
+    {
+        if let Some(addr) = audio_established.peer_addr {
+            handles.audio_mesh.lock().await.set_peer(peer_id, addr);
+        }
+    }
+
+    Ok((established.path, room_link))
 }

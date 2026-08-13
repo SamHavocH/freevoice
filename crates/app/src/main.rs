@@ -162,17 +162,22 @@ async fn connect_with_retry(
     session: &Arc<Mutex<Session>>,
     peer_id: PeerId,
 ) -> anyhow::Result<corrente_net::path::ConnectionPath> {
+    // Handles are cloned out under a brief lock; the actual network
+    // exchange below never touches the session lock at all — see
+    // `session::ConnectHandles`'s doc comment for why that split exists
+    // (a real live test caught send_text stuck behind a connect attempt's
+    // lock, the same bug shape as the earlier receive-loop deadlock).
+    let handles = session.lock().await.connect_handles();
+
     let mut last_err = None;
     for attempt in 1..=CONNECT_RETRY_ATTEMPTS {
         tracing::info!(%peer_id, attempt, "attempting connect_to_peer");
-        let result = {
-            let mut s = session.lock().await;
-            s.connect_to_peer(peer_id, Duration::from_millis(50), None)
-                .await
-        };
+        let result =
+            session::connect_to_peer(&handles, peer_id, Duration::from_millis(50), None).await;
         match result {
-            Ok(path) => {
+            Ok((path, room_link)) => {
                 tracing::info!(%peer_id, attempt, ?path, "connected to peer");
+                session.lock().await.apply_room_link(peer_id, room_link);
                 return Ok(path);
             }
             Err(e) => {
