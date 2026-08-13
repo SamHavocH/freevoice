@@ -1,0 +1,5 @@
+/target
+/reference
+Cargo.lock.bak
+*.pdb
+.claude/

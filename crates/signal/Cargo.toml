@@ -1,0 +1,15 @@
+[package]
+name = "corrente-signal"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+corrente-core.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+serde.workspace = true
+
+[features]
+dev-signaling = []

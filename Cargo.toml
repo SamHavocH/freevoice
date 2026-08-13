@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/net",
+    "crates/signal",
+    "crates/audio",
+    "crates/app",
+]
+
+[workspace.package]
+edition = "2021"
+license = "LGPL-3.0-only"
+repository = "https://github.com/corrente-chat/corrente"
+
+[workspace.dependencies]
+corrente-core = { path = "crates/core", version = "0.1.0" }
+corrente-net = { path = "crates/net", version = "0.1.0" }
+corrente-signal = { path = "crates/signal", version = "0.1.0" }
+corrente-audio = { path = "crates/audio", version = "0.1.0" }
+
+tokio = { version = "1", features = ["full"] }
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+serde = { version = "1", features = ["derive"] }
+ciborium = "0.2"
+ed25519-dalek = { version = "2", features = ["rand_core", "serde"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+aes-gcm = "0.10"
+rand = "0.8"
+webrtc = "0.12"
+audiopus = "0.2"
+cpal = "0.15"
+dioxus = { version = "0.7", features = ["desktop"] }
+
+[profile.release]
+lto = true

@@ -1,0 +1,18 @@
+Corrente
+Copyright (C) 2026 the Corrente contributors
+
+Licensed under the GNU Lesser General Public License v3.0 only (LGPL-3.0-only).
+See LICENSE for the full text.
+
+This file records code copied from third-party projects. Per docs/adr,
+copying from River is permitted because both projects are LGPL-3.0.
+Nothing has been copied yet.
+
+Format for entries added later:
+
+  ## <file(s) in this repo>
+  Source: <upstream repo URL>
+  Commit: <upstream commit SHA>
+  Origin file(s): <path(s) in upstream repo>
+  License: <upstream license>
+  Notes: <what was adapted, if anything>

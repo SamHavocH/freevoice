@@ -1,0 +1,55 @@
+[graph]
+targets = [
+    { triple = "x86_64-pc-windows-msvc" },
+    { triple = "x86_64-unknown-linux-gnu" },
+    { triple = "wasm32-unknown-unknown" },
+]
+
+[licenses]
+allow = [
+    "LGPL-3.0-only",
+    "LGPL-2.1-only",
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-DFS-2016",
+    "Unicode-3.0",
+    "Zlib",
+    # dioxus-desktop -> tray-icon/wry -> dirs -> option-ext. Weak, per-file
+    # copyleft; compatible with LGPL for linking. Approved 2026-08-12.
+    "MPL-2.0",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[advisories]
+yanked = "deny"
+# All entries below are transitive, no-safe-upgrade-available "unmaintained"
+# advisories pulled in unconditionally by dioxus-desktop 0.7 (mostly its
+# Linux tray-icon dependency, which has no feature flag to disable). Revisit
+# whenever dioxus-desktop bumps these deps. Recorded 2026-08-12.
+ignore = [
+    "RUSTSEC-2024-0413", # atk, via dioxus-desktop tray-icon (Linux)
+    "RUSTSEC-2024-0416", # atk-sys, via dioxus-desktop tray-icon (Linux)
+    "RUSTSEC-2024-0411", # gtk-sys, via dioxus-desktop tray-icon (Linux)
+    "RUSTSEC-2024-0412", # gdk-sys, via dioxus-desktop tray-icon (Linux)
+    "RUSTSEC-2024-0414", # gio-sys, via dioxus-desktop tray-icon (Linux)
+    "RUSTSEC-2024-0415", # glib-sys, via dioxus-desktop tray-icon (Linux)
+    "RUSTSEC-2024-0418", # gdk-pixbuf-sys, via dioxus-desktop tray-icon (Linux)
+    "RUSTSEC-2024-0419", # gtk3-macros, via dioxus-desktop tray-icon (Linux)
+    "RUSTSEC-2024-0420", # gtk-sys/gtk, via dioxus-desktop tray-icon (Linux)
+    "RUSTSEC-2024-0436", # paste, via image/rav1e (dioxus-desktop asset pipeline)
+    "RUSTSEC-2024-0370", # proc-macro-error, via glib-macros (Linux gtk chain)
+    "RUSTSEC-2026-0150", # audiopus_sys, no maintained replacement yet
+    "RUSTSEC-2025-0141", # bincode, transitive via a dioxus-desktop dependency
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

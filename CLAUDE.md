@@ -1,0 +1,118 @@
+# corrente — CLAUDE.md
+
+Chat em grupo com voz, peer-to-peer, sem backend próprio. Mídia trafega direto entre máquinas.
+Objetivo de longo prazo: rodar sobre a rede Freenet (contratos WASM). O MVP não depende dela.
+
+Diferencial arquitetural: **assimetria de relay**. Peers com NAT favorável encaminham tráfego para
+peers presos atrás de NAT hostil. Quem tem rede boa paga um pouco para que a rede funcione para
+quem tem rede ruim. Quem tem rede ruim nunca é convocado a ajudar, porque estruturalmente não
+consegue.
+
+Este documento é vivo: atualizar ao fim de cada milestone com o que mudou e o que ficou pendente.
+
+## Decisões travadas
+
+Ver `docs/adr/` — um ADR por decisão. Resumo na tabela abaixo. **Não trocar por conta própria** se
+alguma se mostrar inviável; parar e explicar o bloqueio concreto.
+
+| Área | Decisão | ADR |
+|---|---|---|
+| Linguagem | Rust, edition 2021, workspace multi-crate | 0001 |
+| Licença | LGPL-3.0-only | 0002 |
+| Runtime async | tokio | 0003 |
+| UI | Dioxus desktop (webview do sistema). Electron proibido. Sem Tauri, sem egui | 0004 |
+| Transporte de mídia | webrtc-rs | 0005 |
+| Codec de áudio | Opus via audiopus | 0006 |
+| Captura/reprodução | cpal | 0007 |
+| Serialização | CBOR via ciborium | 0008 |
+| Criptografia | ed25519-dalek / x25519-dalek + AES-256-GCM | 0009 |
+| Erros | thiserror em libs, anyhow nos binários | 0010 |
+| Logs | tracing | 0011 |
+| Plataforma alvo | Windows primeiro (MSVC), Linux segunda máquina, macOS fora | 0012 |
+
+## Layout do workspace
+
+```
+corrente/
+├── Cargo.toml            # workspace
+├── LICENSE                # LGPL-3.0
+├── NOTICE                 # atribuições de código de terceiros
+├── deny.toml               # cargo-deny
+├── docs/adr/                # um arquivo por decisão travada
+├── reference/                # GITIGNORADO. Repos de terceiros, somente leitura
+├── crates/
+│   ├── core/             # tipos, identidade, log append-only. Sem I/O, sem tokio.
+│   ├── net/              # NAT, hole punching, relay, transporte
+│   ├── signal/            # trait de signaling + impls
+│   ├── audio/              # captura, Opus, VAD, mixagem
+│   └── app/                # UI Dioxus + binário
+```
+
+`core` não pode depender de `tokio` nem de nada com I/O.
+
+## Invariantes de segurança (valem desde o primeiro commit)
+
+1. **Sem amplificação.** O relay nunca emite mais bytes do que recebeu naquela alocação. Toda
+   alocação exige handshake que prove que o solicitante realmente recebe no endereço declarado.
+2. **Relay nunca é escolhido dentro da sala.** Seleção aleatória entre peers públicos conhecidos,
+   sem correlação com participantes da conversa.
+3. **Reservas limitadas.** Teto de bytes e duração por alocação de relay. Expira sozinha.
+4. **Relay desligado em conexão tarifada.** Detectar conexão móvel/limitada e não oferecer relay
+   nela, mesmo com o usuário tendo aceitado ser relay.
+5. **Só relaya quem foi classificado como publicamente alcançável pelo probe.** Nunca convocar um
+   peer que falhou na classificação.
+6. **Sem `unwrap`/`expect` fora de testes e de `main`.**
+
+## Escopo do MVP
+
+Dentro: texto em sala, áudio em grupo até 8 (mesh, VAD), convite por link, hole punching + relay
+voluntário assimétrico.
+
+Fora — não implementar, não deixar stub elaborado: vídeo, compartilhamento de tela, salas
+privadas / criptografia de conteúdo, moderação/banimento/árvore de convites, mobile, macOS,
+qualquer integração com Freenet antes do M4.
+
+Cancelamento de eco (AEC) é adiado deliberadamente. O MVP assume fone de ouvido e mostra aviso na
+UI. Pipeline de áudio tem slot no-op explícito para o AEC entrar depois.
+
+## Camada de signaling
+
+Trait `Signaling` em `crates/signal`, desde o M1, com duas implementações:
+- `LocalSignaling` — WebSocket local, só para desenvolvimento. `#[cfg(feature = "dev-signaling")]`.
+- `FreenetSignaling` — entra no M4.
+
+Nada fora de `crates/signal` pode saber qual implementação está ativa.
+
+## Como trabalhar
+
+- Commits pequenos e frequentes, mensagem em inglês, conventional commits.
+- Rodar `cargo clippy` e `cargo deny check` antes de cada commit.
+- CI roda em Windows e Linux — quebrou num, quebrou.
+- Teste de integração vale mais que teste unitário neste projeto — o risco está na rede, não na
+  lógica pura.
+- Se travar num problema de rede, escrever o teste que reproduz antes de tentar consertar.
+
+## Estado dos milestones
+
+- **M-1 (bootstrap do ambiente)**: concluído em 2026-08-12. Rust MSVC + rustfmt/clippy +
+  wasm32-unknown-unknown instalados. VS Build Tools 2022 (workload C++ Desktop) instalado via
+  winget. `reference/river` e `reference/freenet-core` clonados. CLAUDE.md/AGENTS.md/CONVENTIONS.md
+  /DEVNOTES.md do River lidos. Ferramentas de CLI (`dioxus-cli`, `cargo-make`, `cargo-deny`,
+  `freenet`, `fdev`) instaladas via `cargo install` — ver seção abaixo para status exato no momento
+  em que este documento foi escrito.
+- **M0 (esqueleto)**: workspace, 5 crates, LICENSE, NOTICE, deny.toml, CI (fmt+clippy+test+deny),
+  12 ADRs. `core` já tem `identity::PeerId` e `log::{Entry, Log}` (log append-only assinado
+  Ed25519) com testes — as demais crates (`net`, `signal`, `audio`, `app`) estão vazias além de um
+  `main.rs` mínimo em `app` que abre uma janela Dioxus.
+- **M1 (conectividade)**: não iniciado. Este é o milestone difícil — não correr para o áudio.
+- **M2, M3, M4**: não iniciados.
+
+## Notas de ambiente (Windows)
+
+- Toolchain: `stable-x86_64-pc-windows-msvc`.
+- Build Tools 2022 precisa da carga "Desktop development with C++"; sem ela o link.exe do MSVC
+  não existe e nada linka.
+- `audiopus`/libopus: compilar do fonte via CMake (vendored), evitando vcpkg — se não for possível
+  sem vcpkg, isso é uma decisão para reportar, não para tomar sozinho.
+- `127.0.0.1` às vezes não resolve como localhost em contexto de webview no Windows — usar
+  `localhost` na URL se uma página não abrir.
