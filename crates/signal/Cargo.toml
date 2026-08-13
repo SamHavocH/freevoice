@@ -10,6 +10,14 @@ tokio.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 serde.workspace = true
+async-trait.workspace = true
+ciborium.workspace = true
+tokio-tungstenite = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+
+[dev-dependencies]
+ed25519-dalek.workspace = true
+rand.workspace = true
 
 [features]
-dev-signaling = []
+dev-signaling = ["dep:tokio-tungstenite", "dep:futures-util"]

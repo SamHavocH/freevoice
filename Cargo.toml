@@ -34,6 +34,9 @@ webrtc = "0.12"
 audiopus = "0.2"
 cpal = "0.15"
 dioxus = { version = "0.7", features = ["desktop"] }
+async-trait = "0.1"
+tokio-tungstenite = "0.24"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 
 [profile.release]
 lto = true
