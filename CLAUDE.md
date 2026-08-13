@@ -142,17 +142,21 @@ Nada fora de `crates/signal` pode saber qual implementação está ativa.
     CI atualizada pra rodar com `--all-features` (senão o código atrás de `dev-signaling` não era
     checado).
 
+  - `connection::establish_with_upgrade` — a política "começa relayed, tenta direto, fecha relay ao
+    conseguir" agora de verdade: registra no relay primeiro (quase instantâneo — um datagrama só),
+    tenta direto em seguida, direto sempre ganha se der certo. Não é `select!` concorrente de
+    verdade — registrar no relay termina antes até do punch começar, o que já entrega a intenção da
+    política (sala usável na hora) sem a complexidade extra. Dois testes: direto ganha mesmo com
+    relay já registrado; direto falha e cai pra `Relayed` em vez de erro.
+
   **Ainda falta pro M1 fechar (refinamentos, não bloqueadores):**
-  - `establish` tenta direto e só depois cai pro relay (sequencial) — a política real da CLAUDE.md
-    é "começa relayed, tenta direto em paralelo, fecha relay ao conseguir", que é exatamente o que
-    `upgrade::UpgradeCoordinator` já modela e testa, mas ainda não está ligado em `connection.rs`.
   - Nenhuma validação real em duas máquinas físicas atrás de NATs distintos — só simulação
     (loopback + NAT simulado em processo). Isso só um teste manual humano resolve.
   - Nenhum uso de `webrtc-rs` ainda — a decisão de escopo foi: M1 estabelece o caminho de dados cru
     (UDP), `webrtc-rs`/DTLS-SRTP entra no M2 pra mídia. Ver ADR 0005.
   - Seleção de relay (`relay::select_relay`) e o handshake `RelayAllocateRequest`/`Grant` do
-    `wire.rs` não estão ligados a `connection.rs` — hoje `establish` recebe o endereço do relay já
-    pronto via parâmetro.
+    `wire.rs` não estão ligados a `connection.rs` — hoje `establish`/`establish_with_upgrade`
+    recebem o endereço do relay já pronto via parâmetro.
 
   Dado que a base de conectividade já está sólida e testada, a decisão foi seguir pro M2 (áudio)
   em vez de fechar esses refinamentos agora — eles não bloqueiam M2/M3.
