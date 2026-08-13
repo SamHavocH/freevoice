@@ -107,7 +107,44 @@ Nada fora de `crates/signal` pode saber qual implementação está ativa.
   12 ADRs. `core` já tem `identity::PeerId` e `log::{Entry, Log}` (log append-only assinado
   Ed25519) com testes — as demais crates (`net`, `signal`, `audio`, `app`) estão vazias além de um
   `main.rs` mínimo em `app` que abre uma janela Dioxus.
-- **M1 (conectividade)**: não iniciado. Este é o milestone difícil — não correr para o áudio.
+- **M1 (conectividade)**: em andamento, 2026-08-12. Feito e testado de verdade (não stub):
+  - `net::identify` — troca de endereço refletido, `SelfAddressBook` exige quorum de observadores
+    antes de confiar num endereço.
+  - `net::reachability` — classificação `Public`/`Private`/`Unknown` por dial-back, também com
+    quorum (`Classifier`).
+  - `net::holepunch` — `dial_delay(rtt) = rtt/2`, timing puro e testado.
+  - `net::transport::hole_punch` — hole punch UDP real, genérico sobre um trait `Datagram` (pra
+    poder testar contra NAT simulado sem mudar o código de produção).
+  - `net::relay` — `Allocation` com as 4 invariantes de segurança da CLAUDE.md (sem amplificação,
+    teto de bytes, expira, só `Public`+`Unmetered` relaya) e `select_relay` que nunca escolhe
+    alguém da sala.
+  - `net::wire` — mensagens de sinalização; candidatos IPv6 nunca filtrados (`rank_candidates`
+    testado).
+  - `net::upgrade` — máquina de estado começa-relayed/tenta-direto/fecha-relay, testada
+    isoladamente (inclusive o caso "direto ganha antes do relay ficar pronto").
+  - `crates/signal` — trait `Signaling` (canal genérico de payload por `PeerId`) +
+    `LocalSignaling`/`LocalSignalingServer`, hub WebSocket real atrás de `dev-signaling`, testado
+    com 2 clientes trocando mensagem.
+  - `net::connection::establish_direct` — junta identify+holepunch+signaling; teste
+    `two_peers_connect_directly_via_signaling` sobe 2 peers em processo, negocia via
+    `LocalSignaling` real, hole-punch real em loopback UDP.
+  - `crates/net/tests/nat_holepunch.rs` — NAT simulado de verdade (cone e simétrico) sobre sockets
+    UDP reais em loopback: `full_cone_to_full_cone_connects_directly` e
+    `symmetric_to_symmetric_cannot_connect_directly`, os dois casos pedidos no critério de aceite.
+  - `cargo test --workspace --all-features` verde (22+ testes), clippy limpo com `--all-features`,
+    CI atualizada pra rodar com `--all-features` (senão o código atrás de `dev-signaling` não era
+    checado).
+
+  **Ainda falta pro M1 fechar:**
+  - Fallback pra relay não está fisicamente ligado em `establish_direct` — ele retorna
+    `NeedsRelay` na falha, mas não aloca/usa um relay de verdade ainda (a lógica de `relay.rs` está
+    testada isolada, não integrada ao fluxo).
+  - Nenhuma validação real em duas máquinas físicas atrás de NATs distintos — só simulação
+    (loopback + NAT simulado em processo). Isso só um teste manual humano resolve.
+  - Nenhum uso de `webrtc-rs` ainda — a decisão de escopo foi: M1 estabelece o caminho de dados cru
+    (UDP), `webrtc-rs`/DTLS-SRTP entra no M2 pra mídia. Ver ADR 0005.
+  - Medição real de RTT não implementada — `establish_direct` recebe `assumed_rtt` de quem chama;
+    quem mede de verdade ainda não existe.
 - **M2, M3, M4**: não iniciados.
 
 ## Notas de ambiente (Windows)
