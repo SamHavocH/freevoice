@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 corrente-core.workspace = true
+corrente-signal.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
@@ -16,3 +17,4 @@ rand.workspace = true
 
 [dev-dependencies]
 ed25519-dalek.workspace = true
+corrente-signal = { workspace = true, features = ["dev-signaling"] }

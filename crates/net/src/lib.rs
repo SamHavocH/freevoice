@@ -1,5 +1,6 @@
 //! NAT traversal, hole punching, relay, and media transport.
 
+pub mod connection;
 pub mod holepunch;
 pub mod identify;
 pub mod path;

@@ -838,6 +838,7 @@ version = "0.1.0"
 dependencies = [
  "ciborium",
  "corrente-core",
+ "corrente-signal",
  "ed25519-dalek",
  "rand 0.8.7",
  "serde",
