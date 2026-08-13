@@ -11,10 +11,13 @@ path = "src/main.rs"
 [dependencies]
 corrente-core.workspace = true
 corrente-net.workspace = true
-corrente-signal.workspace = true
+corrente-signal = { workspace = true, features = ["dev-signaling"] }
 corrente-audio.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 dioxus.workspace = true
+ed25519-dalek.workspace = true
+rand.workspace = true
+cpal.workspace = true

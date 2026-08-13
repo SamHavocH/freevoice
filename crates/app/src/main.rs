@@ -1,15 +1,288 @@
-//! Desktop binary entry point. Real UI arrives in M3; this is the M0 skeleton.
+//! Desktop binary entry point.
+//!
+//! **Not covered by automated tests** — this is the UI/hardware wiring
+//! layer; every piece it composes is tested on its own elsewhere in the
+//! workspace (see `session.rs`/`audio_session.rs` doc comments and
+//! CLAUDE.md's M2/M3 status). Needs a human running the app on real
+//! hardware, with a second real instance to talk to, to verify.
+//!
+//! The room owner's instance starts its own `LocalSignalingServer`
+//! (dev-only — see `corrente_signal`) and shows the address plus their own
+//! peer id once connected. A second instance joins by typing that
+//! signaling address, the room id, and the owner's peer id into the "Entrar
+//! em sala" form — there's no invite-link decode UI yet (see
+//! `corrente_core::invite`), so this is deliberately raw/manual for now.
 
+mod audio_session;
+mod session;
+
+use corrente_core::room::RoomId;
+use corrente_core::PeerId;
 use dioxus::prelude::*;
+use ed25519_dalek::VerifyingKey;
+use session::Session;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Mutex;
 
 fn main() {
     tracing_subscriber::fmt::init();
     dioxus::launch(App);
 }
 
+/// Spawns the two long-running audio tasks for `session`: capture -> AEC ->
+/// VAD -> Opus -> mesh, and mesh -> Opus -> playback. The `cpal::Stream`s
+/// are intentionally leaked (`mem::forget`) rather than stored — this
+/// session is meant to run for the rest of the process's life, so there's
+/// no point tracking a handle just to drop it on exit.
+fn start_audio(session: Arc<Mutex<Session>>) {
+    let s = session.clone();
+    spawn(async move {
+        let (mic_stream, mic_rx) = match audio_session::spawn_capture_bridge() {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::error!(%e, "capture unavailable");
+                return;
+            }
+        };
+        std::mem::forget(mic_stream);
+        let (socket, mesh) = {
+            let guard = s.lock().await;
+            (guard.audio_socket_handle(), guard.audio_mesh_handle())
+        };
+        if let Err(e) = audio_session::run_outbound(mic_rx, socket, mesh).await {
+            tracing::error!(%e, "outbound audio task ended");
+        }
+    });
+
+    spawn(async move {
+        let (playback_stream, playback_tx) = match audio_session::spawn_playback() {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::error!(%e, "playback unavailable");
+                return;
+            }
+        };
+        std::mem::forget(playback_stream);
+        let (socket, mesh) = {
+            let guard = session.lock().await;
+            (guard.audio_socket_handle(), guard.audio_mesh_handle())
+        };
+        if let Err(e) = audio_session::run_inbound(socket, mesh, playback_tx).await {
+            tracing::error!(%e, "inbound audio task ended");
+        }
+    });
+}
+
+/// Re-renders `view` from `session`'s current room log — the single source
+/// of truth for what's shown, whether the entry was posted locally or
+/// arrived over the network.
+async fn refresh_log(session: &Arc<Mutex<Session>>, mut view: Signal<Vec<String>>) {
+    let guard = session.lock().await;
+    let rendered = guard
+        .entries()
+        .iter()
+        .map(|entry| {
+            let author = entry.author;
+            match corrente_core::message::decode_body(&entry.body) {
+                Ok(body) => match body.content {
+                    corrente_core::message::MessageContent::Text(text) => {
+                        format!("{author}: {text}")
+                    }
+                    corrente_core::message::MessageContent::Join => format!("{author} entrou"),
+                    corrente_core::message::MessageContent::Leave => format!("{author} saiu"),
+                },
+                Err(_) => format!("{author}: <mensagem não decodificável>"),
+            }
+        })
+        .collect();
+    view.set(rendered);
+}
+
+/// Runs forever, applying every inbound room-message datagram and
+/// re-rendering `view` after each one.
+fn start_room_receiver(session: Arc<Mutex<Session>>, view: Signal<Vec<String>>) {
+    spawn(async move {
+        loop {
+            let result = {
+                let mut guard = session.lock().await;
+                guard.recv_room_message().await
+            };
+            if let Err(e) = result {
+                tracing::error!(%e, "room receive task ended");
+                break;
+            }
+            refresh_log(&session, view).await;
+        }
+    });
+}
+
+fn parse_peer_id(hex: &str) -> Option<PeerId> {
+    let bytes: [u8; 32] = hex_to_bytes32(hex)?;
+    VerifyingKey::from_bytes(&bytes).ok().map(PeerId)
+}
+
+fn parse_room_id(hex: &str) -> Option<RoomId> {
+    hex_to_bytes32(hex).map(RoomId)
+}
+
+fn hex_to_bytes32(hex: &str) -> Option<[u8; 32]> {
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        out[i] = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
 #[component]
 fn App() -> Element {
+    let mut session = use_signal(|| None::<Arc<Mutex<Session>>>);
+    let messages = use_signal(Vec::<String>::new);
+    let mut input = use_signal(String::new);
+    let mut status = use_signal(|| "".to_string());
+
+    let mut join_signaling = use_signal(String::new);
+    let mut join_room_id = use_signal(String::new);
+    let mut join_owner_id = use_signal(String::new);
+
+    let create_room = move |_| {
+        spawn(async move {
+            let server = match corrente_signal::LocalSignalingServer::bind("127.0.0.1:0").await {
+                Ok(s) => s,
+                Err(e) => {
+                    status.set(format!("failed to start local signaling: {e}"));
+                    return;
+                }
+            };
+            match Session::create_room(server.local_addr).await {
+                Ok(s) => {
+                    let self_id = s.self_id();
+                    let room_id = s.room().id;
+                    status.set(format!(
+                        "sala criada. signaling: {} — self: {self_id} — room: {room_id}",
+                        server.local_addr
+                    ));
+                    let s = Arc::new(Mutex::new(s));
+                    session.set(Some(s.clone()));
+                    start_audio(s.clone());
+                    start_room_receiver(s, messages);
+                }
+                Err(e) => status.set(format!("failed to create room: {e}")),
+            }
+        });
+    };
+
+    let do_join = move |_| {
+        let signaling_str = join_signaling.read().clone();
+        let room_str = join_room_id.read().clone();
+        let owner_str = join_owner_id.read().clone();
+        spawn(async move {
+            let Ok(signaling_addr) = signaling_str.parse::<SocketAddr>() else {
+                status.set("endereço de signaling inválido".to_string());
+                return;
+            };
+            let Some(room_id) = parse_room_id(&room_str) else {
+                status.set("room id inválido (precisa de 64 hex chars)".to_string());
+                return;
+            };
+            let Some(owner_id) = parse_peer_id(&owner_str) else {
+                status.set("owner id inválido (precisa de 64 hex chars)".to_string());
+                return;
+            };
+            match Session::join_room(signaling_addr, room_id, owner_id).await {
+                Ok(mut s) => {
+                    let self_id = s.self_id();
+                    if let Err(e) = s.join().await {
+                        status.set(format!("failed to post Join: {e}"));
+                        return;
+                    }
+                    if let Err(e) = s
+                        .connect_to_peer(owner_id, Duration::from_millis(50), None)
+                        .await
+                    {
+                        status.set(format!("failed to connect to owner: {e}"));
+                        return;
+                    }
+                    status.set(format!("entrou na sala. self: {self_id}"));
+                    let s = Arc::new(Mutex::new(s));
+                    session.set(Some(s.clone()));
+                    start_audio(s.clone());
+                    start_room_receiver(s.clone(), messages);
+                    refresh_log(&s, messages).await;
+                }
+                Err(e) => status.set(format!("failed to join room: {e}")),
+            }
+        });
+    };
+
     rsx! {
-        div { "corrente — skeleton, no room joined yet" }
+        div {
+            h1 { "corrente" }
+            p { "{status}" }
+            p {
+                "Fone de ouvido obrigatório — cancelamento de eco ainda não implementado (ver ADR 0006)."
+            }
+
+            if session.read().is_none() {
+                div {
+                    button { onclick: create_room, "Criar sala" }
+                }
+                div {
+                    h3 { "Entrar em sala existente" }
+                    input {
+                        placeholder: "endereço de signaling (ip:porta)",
+                        value: "{join_signaling}",
+                        oninput: move |evt| join_signaling.set(evt.value()),
+                    }
+                    input {
+                        placeholder: "room id (hex)",
+                        value: "{join_room_id}",
+                        oninput: move |evt| join_room_id.set(evt.value()),
+                    }
+                    input {
+                        placeholder: "owner id (hex)",
+                        value: "{join_owner_id}",
+                        oninput: move |evt| join_owner_id.set(evt.value()),
+                    }
+                    button { onclick: do_join, "Entrar" }
+                }
+            }
+
+            ul {
+                for msg in messages.read().iter() {
+                    li { "{msg}" }
+                }
+            }
+            input {
+                value: "{input}",
+                oninput: move |evt| input.set(evt.value()),
+            }
+            button {
+                onclick: move |_| {
+                    let text = input.read().clone();
+                    if text.is_empty() {
+                        return;
+                    }
+                    let current = session.read().clone();
+                    spawn(async move {
+                        if let Some(current) = current {
+                            let sent = {
+                                let mut s = current.lock().await;
+                                s.send_text(text.clone()).await.is_ok()
+                            };
+                            if sent {
+                                refresh_log(&current, messages).await;
+                            }
+                        }
+                    });
+                    input.set(String::new());
+                },
+                "Enviar"
+            }
+        }
     }
 }
