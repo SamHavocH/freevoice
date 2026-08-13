@@ -21,12 +21,20 @@ use corrente_audio::codec::FRAME_SIZE_SAMPLES;
 use corrente_audio::pipeline::{InboundPipeline, OutboundPipeline};
 use corrente_core::PeerId;
 use corrente_net::audio_mesh::{recv_datagram, AudioMesh};
+use dioxus::prelude::{Signal, WritableExt};
 use std::collections::HashMap;
 use std::sync::mpsc as std_mpsc;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio::sync::Mutex;
+
+/// How long to keep the "recebendo áudio" indicator lit after the last
+/// frame — long enough to not flicker between individual 20ms packets
+/// (which don't arrive perfectly evenly), short enough to read as "off"
+/// promptly once the peer actually stops talking.
+const RECEIVE_IDLE_TIMEOUT: Duration = Duration::from_millis(400);
 
 /// Starts real microphone capture on its own OS thread (cpal streams can't
 /// move across an async task boundary) and bridges it into an async
@@ -68,14 +76,23 @@ pub async fn run_outbound(
     mut mic_rx: tokio_mpsc::UnboundedReceiver<Vec<i16>>,
     socket: Arc<UdpSocket>,
     mesh: Arc<Mutex<AudioMesh>>,
+    mut sending: Signal<bool>,
 ) -> Result<()> {
     let mut pipeline = OutboundPipeline::new(Box::new(NoopEchoCanceller))?;
     let silence = vec![0i16; FRAME_SIZE_SAMPLES];
     let mut seq = 0u64;
     while let Some(mut frame) = mic_rx.recv().await {
-        if let Some(packet) = pipeline.process(&mut frame, &silence)? {
-            mesh.lock().await.send_frame(&socket, seq, packet).await?;
-            seq += 1;
+        // A capture callback fires every ~20ms regardless of speech, so
+        // this alone is a fine-grained enough "am I sending right now"
+        // signal — no separate decay timer needed, unlike the receive
+        // side (see `run_inbound`), which has no equivalent heartbeat.
+        match pipeline.process(&mut frame, &silence)? {
+            Some(packet) => {
+                sending.set(true);
+                mesh.lock().await.send_frame(&socket, seq, packet).await?;
+                seq += 1;
+            }
+            None => sending.set(false),
         }
     }
     Ok(())
@@ -94,13 +111,26 @@ pub async fn run_inbound(
     socket: Arc<UdpSocket>,
     mesh: Arc<Mutex<AudioMesh>>,
     playback_tx: std_mpsc::Sender<Vec<i16>>,
+    mut receiving: Signal<bool>,
 ) -> Result<()> {
     let mut decoders: HashMap<PeerId, InboundPipeline> = HashMap::new();
     loop {
-        let (from, _seq, packet, from_addr) = recv_datagram(&socket).await?;
+        // Unlike outbound, nothing calls this loop on a regular cadence —
+        // a quiet peer just means no datagram ever arrives. Timing the
+        // wait out is what turns the indicator back off once they stop
+        // talking, instead of it staying lit forever after the last frame.
+        let received = tokio::time::timeout(RECEIVE_IDLE_TIMEOUT, recv_datagram(&socket)).await;
+        let (from, _seq, packet, from_addr) = match received {
+            Ok(result) => result?,
+            Err(_timed_out) => {
+                receiving.set(false);
+                continue;
+            }
+        };
         if !mesh.lock().await.is_registered(&from, &from_addr) {
             continue; // not a registered peer at that address
         }
+        receiving.set(true);
         let decoder = match decoders.entry(from) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(v) => v.insert(InboundPipeline::new()?),

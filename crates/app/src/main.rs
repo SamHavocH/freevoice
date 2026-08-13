@@ -108,7 +108,14 @@ fn copy_to_clipboard(text: &str) {
 /// are intentionally leaked (`mem::forget`) rather than stored — this
 /// session is meant to run for the rest of the process's life, so there's
 /// no point tracking a handle just to drop it on exit.
-fn start_audio(session: Arc<Mutex<Session>>, input_device: Option<String>, output_device: Option<String>) {
+#[allow(clippy::too_many_arguments)]
+fn start_audio(
+    session: Arc<Mutex<Session>>,
+    input_device: Option<String>,
+    output_device: Option<String>,
+    audio_sending: Signal<bool>,
+    audio_receiving: Signal<bool>,
+) {
     let s = session.clone();
     spawn(async move {
         let (mic_stream, mic_rx) =
@@ -124,7 +131,7 @@ fn start_audio(session: Arc<Mutex<Session>>, input_device: Option<String>, outpu
             let guard = s.lock().await;
             (guard.audio_socket_handle(), guard.audio_mesh_handle())
         };
-        if let Err(e) = audio_session::run_outbound(mic_rx, socket, mesh).await {
+        if let Err(e) = audio_session::run_outbound(mic_rx, socket, mesh, audio_sending).await {
             tracing::error!(%e, "outbound audio task ended");
         }
     });
@@ -143,7 +150,9 @@ fn start_audio(session: Arc<Mutex<Session>>, input_device: Option<String>, outpu
             let guard = session.lock().await;
             (guard.audio_socket_handle(), guard.audio_mesh_handle())
         };
-        if let Err(e) = audio_session::run_inbound(socket, mesh, playback_tx).await {
+        if let Err(e) =
+            audio_session::run_inbound(socket, mesh, playback_tx, audio_receiving).await
+        {
             tracing::error!(%e, "inbound audio task ended");
         }
     });
@@ -290,6 +299,8 @@ async fn attempt_join(
     mut status: Signal<String>,
     mut my_peer_id: Signal<Option<String>>,
     mut has_peer_link: Signal<bool>,
+    audio_sending: Signal<bool>,
+    audio_receiving: Signal<bool>,
     input_device: Option<String>,
     output_device: Option<String>,
 ) {
@@ -330,7 +341,13 @@ async fn attempt_join(
             }
             status.set("entrou na sala.".to_string());
             session.set(Some(s.clone()));
-            start_audio(s.clone(), input_device, output_device);
+            start_audio(
+                s.clone(),
+                input_device,
+                output_device,
+                audio_sending,
+                audio_receiving,
+            );
             start_room_receiver(s.clone(), messages);
             refresh_log(&s, messages).await;
         }
@@ -379,6 +396,12 @@ fn App() -> Element {
     // Enviar before its own "Conectar a peer" finished lost that message
     // forever, no error, no trace in the UI.
     let has_peer_link = use_signal(|| false);
+    // Lit by the audio tasks (see `audio_session.rs`) whenever this
+    // instance is actually sending/receiving an Opus frame right now — a
+    // side-by-side pair of these across two windows is the visual "is
+    // audio really flowing" check requested after the text-sync bugs.
+    let audio_sending = use_signal(|| false);
+    let audio_receiving = use_signal(|| false);
     // Guards against a double click firing two concurrent create/join
     // attempts — that's what generated four different random identities
     // trying to join the same room during the first manual test (each
@@ -436,6 +459,8 @@ fn App() -> Element {
                         s.clone(),
                         (!input.is_empty()).then_some(input),
                         (!output.is_empty()).then_some(output),
+                        audio_sending,
+                        audio_receiving,
                     );
                     start_room_receiver(s, messages);
                 }
@@ -493,6 +518,8 @@ fn App() -> Element {
                 status,
                 my_peer_id,
                 has_peer_link,
+                audio_sending,
+                audio_receiving,
                 (!input.is_empty()).then_some(input),
                 (!output.is_empty()).then_some(output),
             )
@@ -536,6 +563,8 @@ fn App() -> Element {
                 status,
                 my_peer_id,
                 has_peer_link,
+                audio_sending,
+                audio_receiving,
                 (!input.is_empty()).then_some(input),
                 (!output.is_empty()).then_some(output),
             )
@@ -652,6 +681,23 @@ fn App() -> Element {
                 }
 
                 if session.read().is_some() {
+                    div {
+                        style: "display: flex; gap: 0.5em; margin: 0.5em 0; font-size: 0.85em;",
+                        span {
+                            style: format!(
+                                "padding: 2px 8px; border-radius: 4px; color: white; background: {};",
+                                if audio_sending() { "#2a2" } else { "#999" },
+                            ),
+                            "🎤 enviando"
+                        }
+                        span {
+                            style: format!(
+                                "padding: 2px 8px; border-radius: 4px; color: white; background: {};",
+                                if audio_receiving() { "#2a2" } else { "#999" },
+                            ),
+                            "🔊 recebendo"
+                        }
+                    }
                     div {
                         h3 { style: "margin: 0.5em 0 0.25em 0;", "Conectar a peer" }
                         p {
