@@ -44,16 +44,17 @@ fn main() {
 /// are intentionally leaked (`mem::forget`) rather than stored — this
 /// session is meant to run for the rest of the process's life, so there's
 /// no point tracking a handle just to drop it on exit.
-fn start_audio(session: Arc<Mutex<Session>>) {
+fn start_audio(session: Arc<Mutex<Session>>, input_device: Option<String>, output_device: Option<String>) {
     let s = session.clone();
     spawn(async move {
-        let (mic_stream, mic_rx) = match audio_session::spawn_capture_bridge() {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::error!(%e, "capture unavailable");
-                return;
-            }
-        };
+        let (mic_stream, mic_rx) =
+            match audio_session::spawn_capture_bridge(input_device.as_deref()) {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::error!(%e, "capture unavailable");
+                    return;
+                }
+            };
         std::mem::forget(mic_stream);
         let (socket, mesh) = {
             let guard = s.lock().await;
@@ -65,13 +66,14 @@ fn start_audio(session: Arc<Mutex<Session>>) {
     });
 
     spawn(async move {
-        let (playback_stream, playback_tx) = match audio_session::spawn_playback() {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::error!(%e, "playback unavailable");
-                return;
-            }
-        };
+        let (playback_stream, playback_tx) =
+            match audio_session::spawn_playback(output_device.as_deref()) {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::error!(%e, "playback unavailable");
+                    return;
+                }
+            };
         std::mem::forget(playback_stream);
         let (socket, mesh) = {
             let guard = session.lock().await;
@@ -241,6 +243,16 @@ fn App() -> Element {
     let mut join_owner_id = use_signal(String::new);
     let mut connect_peer_id = use_signal(String::new);
 
+    // Empty string means "system default" — resolved to `None` at
+    // `start_audio` call time, which falls back to the host's default
+    // device (and also falls back if a picked name later disappears, e.g.
+    // a USB headset unplugged — see `corrente_audio::capture`/`playback`'s
+    // `find_*_device`).
+    let input_devices = use_signal(corrente_audio::capture::list_input_devices);
+    let output_devices = use_signal(corrente_audio::playback::list_output_devices);
+    let mut selected_input = use_signal(String::new);
+    let mut selected_output = use_signal(String::new);
+
     let create_room = move |_| {
         if *busy.read() {
             tracing::warn!("Criar sala clicked while already busy, ignoring");
@@ -270,7 +282,13 @@ fn App() -> Element {
                     ));
                     let s = Arc::new(Mutex::new(s));
                     session.set(Some(s.clone()));
-                    start_audio(s.clone());
+                    let input = selected_input.read().clone();
+                    let output = selected_output.read().clone();
+                    start_audio(
+                        s.clone(),
+                        (!input.is_empty()).then_some(input),
+                        (!output.is_empty()).then_some(output),
+                    );
                     start_room_receiver(s, messages);
                 }
                 Err(e) => {
@@ -346,7 +364,13 @@ fn App() -> Element {
                     tracing::info!(%self_id, "connected to owner");
                     status.set(format!("entrou na sala. self: {self_id}"));
                     session.set(Some(s.clone()));
-                    start_audio(s.clone());
+                    let input = selected_input.read().clone();
+                    let output = selected_output.read().clone();
+                    start_audio(
+                        s.clone(),
+                        (!input.is_empty()).then_some(input),
+                        (!output.is_empty()).then_some(output),
+                    );
                     start_room_receiver(s.clone(), messages);
                     refresh_log(&s, messages).await;
                 }
@@ -365,6 +389,32 @@ fn App() -> Element {
             p { style: "white-space: pre-line", "{status}" }
             p {
                 "Fone de ouvido obrigatório — cancelamento de eco ainda não implementado (ver ADR 0006)."
+            }
+
+            div {
+                h3 { "Dispositivos de áudio" }
+                label {
+                    "Entrada (microfone): "
+                    select {
+                        value: "{selected_input}",
+                        onchange: move |evt| selected_input.set(evt.value()),
+                        option { value: "", "Padrão do sistema" }
+                        for name in input_devices.read().iter() {
+                            option { value: "{name}", "{name}" }
+                        }
+                    }
+                }
+                label {
+                    "Saída (fone/alto-falante): "
+                    select {
+                        value: "{selected_output}",
+                        onchange: move |evt| selected_output.set(evt.value()),
+                        option { value: "", "Padrão do sistema" }
+                        for name in output_devices.read().iter() {
+                            option { value: "{name}", "{name}" }
+                        }
+                    }
+                }
             }
 
             if session.read().is_none() {

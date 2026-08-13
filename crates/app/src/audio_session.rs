@@ -32,9 +32,11 @@ use tokio::sync::Mutex;
 /// move across an async task boundary) and bridges it into an async
 /// channel. Keep the returned `cpal::Stream` alive for the session's
 /// lifetime — dropping it stops capture.
-pub fn spawn_capture_bridge() -> Result<(cpal::Stream, tokio_mpsc::UnboundedReceiver<Vec<i16>>)> {
+pub fn spawn_capture_bridge(
+    device_name: Option<&str>,
+) -> Result<(cpal::Stream, tokio_mpsc::UnboundedReceiver<Vec<i16>>)> {
     let (std_tx, std_rx) = std_mpsc::channel();
-    let stream = corrente_audio::capture::start_capture(std_tx)?;
+    let stream = corrente_audio::capture::start_capture(std_tx, device_name)?;
     let (tokio_tx, tokio_rx) = tokio_mpsc::unbounded_channel();
     std::thread::spawn(move || {
         while let Ok(frame) = std_rx.recv() {
@@ -49,9 +51,11 @@ pub fn spawn_capture_bridge() -> Result<(cpal::Stream, tokio_mpsc::UnboundedRece
 /// Starts real speaker/headphone playback. `playback_tx` (returned) can be
 /// fed directly from async code — `std::sync::mpsc::Sender::send` on this
 /// unbounded channel never blocks.
-pub fn spawn_playback() -> Result<(cpal::Stream, std_mpsc::Sender<Vec<i16>>)> {
+pub fn spawn_playback(
+    device_name: Option<&str>,
+) -> Result<(cpal::Stream, std_mpsc::Sender<Vec<i16>>)> {
     let (tx, rx) = std_mpsc::channel();
-    let stream = corrente_audio::playback::start_playback(rx)?;
+    let stream = corrente_audio::playback::start_playback(rx, device_name)?;
     Ok((stream, tx))
 }
 

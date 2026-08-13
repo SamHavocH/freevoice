@@ -21,15 +21,29 @@ pub enum PlaybackError {
     PlayStream(#[from] cpal::PlayStreamError),
 }
 
-/// Starts playing frames received on `frame_rx` to the default output
-/// device. The returned `cpal::Stream` must be kept alive for playback to
-/// continue. Underruns (no frame ready) play silence rather than blocking
-/// the audio thread.
-pub fn start_playback(frame_rx: Receiver<Vec<i16>>) -> Result<cpal::Stream, PlaybackError> {
+/// Names of all available output devices, for a UI picker. Best-effort: a
+/// device that fails to report its name is skipped rather than failing the
+/// whole listing.
+pub fn list_output_devices() -> Vec<String> {
     let host = cpal::default_host();
-    let device = host
-        .default_output_device()
-        .ok_or(PlaybackError::NoOutputDevice)?;
+    let Ok(devices) = host.output_devices() else {
+        return Vec::new();
+    };
+    devices.filter_map(|d| d.name().ok()).collect()
+}
+
+/// Starts playing frames received on `frame_rx` to `device_name` if given
+/// and found, falling back to the host's default output device otherwise
+/// (including when `device_name` is `None`, or names a device that no
+/// longer exists). The returned `cpal::Stream` must be kept alive for
+/// playback to continue. Underruns (no frame ready) play silence rather
+/// than blocking the audio thread.
+pub fn start_playback(
+    frame_rx: Receiver<Vec<i16>>,
+    device_name: Option<&str>,
+) -> Result<cpal::Stream, PlaybackError> {
+    let host = cpal::default_host();
+    let device = find_output_device(&host, device_name).ok_or(PlaybackError::NoOutputDevice)?;
     let config = device.default_output_config()?;
     let channels = config.channels() as usize;
 
@@ -55,4 +69,19 @@ pub fn start_playback(frame_rx: Receiver<Vec<i16>>) -> Result<cpal::Stream, Play
     )?;
     stream.play()?;
     Ok(stream)
+}
+
+/// Resolves `device_name` against the host's output devices, falling back
+/// to the default device if not given or not found (logging a warning in
+/// the latter case, so a stale saved name doesn't fail silently).
+fn find_output_device(host: &cpal::Host, device_name: Option<&str>) -> Option<cpal::Device> {
+    if let Some(name) = device_name {
+        if let Ok(mut devices) = host.output_devices() {
+            if let Some(device) = devices.find(|d| d.name().ok().as_deref() == Some(name)) {
+                return Some(device);
+            }
+        }
+        tracing::warn!(device_name = name, "output device not found, using default");
+    }
+    host.default_output_device()
 }
