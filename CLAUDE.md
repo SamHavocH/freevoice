@@ -173,9 +173,14 @@ Nada fora de `crates/signal` pode saber qual implementação está ativa.
   considerar o M2 fechado — o critério de aceite do M2 (conversa audível entre duas máquinas,
   latência boca-a-ouvido medida) só um humano com fone confirma.
 
-  **Ainda falta pro M2 fechar:** o pipeline não está ligado ponta-a-ponta ainda — falta compor
-  capture → VAD → AEC(no-op) → Opus encode → transporte de rede (`corrente-net`), e o caminho
-  inverso decode → playback. Cada peça existe e funciona isolada; a fiação final falta.
+  - `audio::pipeline` — `OutboundPipeline` (AEC → VAD → Opus encode, `None` se for silêncio) e
+    `InboundPipeline` (decode ou concealment), testados com PCM sintético — não dependem de
+    `cpal`/rede, então testáveis sem hardware.
+
+  **Ainda falta pro M2 fechar:** ligar `capture.rs`/`playback.rs` (device I/O real) e o transporte
+  de rede (`corrente-net`) nas pontas do `pipeline.rs` — a lógica de composição já está pronta e
+  testada, falta só a fiação de I/O, que é trabalho de `app`. Isso, mais a verificação humana em
+  hardware real (ver acima), é o que falta fechar o M2.
 - **M3, M4**: não iniciados.
 
 ## Notas de ambiente (Windows)
