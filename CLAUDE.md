@@ -135,11 +135,14 @@ Nada fora de `crates/signal` pode saber qual implementação está ativa.
     invariantes de `relay::Allocation` por peer registrado. `connection::establish` cai pra esse
     fallback quando o punch direto falha; teste força a falha do punch e confirma que dado
     realmente trafega pelo relay (não só a transição de estado).
-  - `cargo test --workspace --all-features` verde (25+ testes), clippy limpo com `--all-features`,
+  - `connection::measure_rtt` — RTT real via Ping/Pong no próprio canal de sinalização, respondendo
+    Ping alheio enquanto espera o próprio Pong (testado com os dois lados medindo ao mesmo tempo,
+    sem deadlock).
+  - `cargo test --workspace --all-features` verde (26+ testes), clippy limpo com `--all-features`,
     CI atualizada pra rodar com `--all-features` (senão o código atrás de `dev-signaling` não era
     checado).
 
-  **Ainda falta pro M1 fechar:**
+  **Ainda falta pro M1 fechar (refinamentos, não bloqueadores):**
   - `establish` tenta direto e só depois cai pro relay (sequencial) — a política real da CLAUDE.md
     é "começa relayed, tenta direto em paralelo, fecha relay ao conseguir", que é exatamente o que
     `upgrade::UpgradeCoordinator` já modela e testa, mas ainda não está ligado em `connection.rs`.
@@ -147,11 +150,12 @@ Nada fora de `crates/signal` pode saber qual implementação está ativa.
     (loopback + NAT simulado em processo). Isso só um teste manual humano resolve.
   - Nenhum uso de `webrtc-rs` ainda — a decisão de escopo foi: M1 estabelece o caminho de dados cru
     (UDP), `webrtc-rs`/DTLS-SRTP entra no M2 pra mídia. Ver ADR 0005.
-  - Medição real de RTT não implementada — `establish_direct`/`establish` recebem `assumed_rtt` de
-    quem chama; quem mede de verdade ainda não existe.
   - Seleção de relay (`relay::select_relay`) e o handshake `RelayAllocateRequest`/`Grant` do
     `wire.rs` não estão ligados a `connection.rs` — hoje `establish` recebe o endereço do relay já
     pronto via parâmetro.
+
+  Dado que a base de conectividade já está sólida e testada, a decisão foi seguir pro M2 (áudio)
+  em vez de fechar esses refinamentos agora — eles não bloqueiam M2/M3.
 - **M2, M3, M4**: não iniciados.
 
 ## Notas de ambiente (Windows)
