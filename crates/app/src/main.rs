@@ -27,7 +27,15 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 
 fn main() {
-    tracing_subscriber::fmt::init();
+    // Default to verbose logging for our own crates regardless of RUST_LOG,
+    // so a manual test session always leaves a trail — set RUST_LOG to
+    // override (e.g. `RUST_LOG=warn` to quiet it down).
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new(
+            "info,corrente_app=debug,corrente_net=debug,corrente_core=debug,corrente_signal=debug",
+        )
+    });
+    tracing_subscriber::fmt().with_env_filter(filter).init();
     dioxus::launch(App);
 }
 
@@ -150,18 +158,22 @@ fn App() -> Element {
     let mut join_owner_id = use_signal(String::new);
 
     let create_room = move |_| {
+        tracing::info!("Criar sala clicked");
         spawn(async move {
             let server = match corrente_signal::LocalSignalingServer::bind("127.0.0.1:0").await {
                 Ok(s) => s,
                 Err(e) => {
+                    tracing::error!(%e, "local signaling bind failed");
                     status.set(format!("failed to start local signaling: {e}"));
                     return;
                 }
             };
+            tracing::info!(addr = %server.local_addr, "local signaling server bound");
             match Session::create_room(server.local_addr).await {
                 Ok(s) => {
                     let self_id = s.self_id();
                     let room_id = s.room().id;
+                    tracing::info!(%self_id, %room_id, "room created");
                     status.set(format!(
                         "sala criada.\nsignaling: {}\nself (owner): {self_id}\nroom: {room_id}",
                         server.local_addr
@@ -171,7 +183,10 @@ fn App() -> Element {
                     start_audio(s.clone());
                     start_room_receiver(s, messages);
                 }
-                Err(e) => status.set(format!("failed to create room: {e:#}")),
+                Err(e) => {
+                    tracing::error!(error = %format!("{e:#}"), "create_room failed");
+                    status.set(format!("failed to create room: {e:#}"));
+                }
             }
         });
     };
@@ -180,33 +195,48 @@ fn App() -> Element {
         let signaling_str = join_signaling.read().clone();
         let room_str = join_room_id.read().clone();
         let owner_str = join_owner_id.read().clone();
+        tracing::info!(
+            signaling = %signaling_str,
+            room = %room_str,
+            owner = %owner_str,
+            "Entrar clicked"
+        );
         spawn(async move {
             let Ok(signaling_addr) = signaling_str.parse::<SocketAddr>() else {
+                tracing::warn!(input = %signaling_str, "invalid signaling address");
                 status.set("endereço de signaling inválido".to_string());
                 return;
             };
             let Some(room_id) = parse_room_id(&room_str) else {
+                tracing::warn!(input = %room_str, "invalid room id");
                 status.set("room id inválido (precisa de 64 hex chars)".to_string());
                 return;
             };
             let Some(owner_id) = parse_peer_id(&owner_str) else {
+                tracing::warn!(input = %owner_str, "invalid owner id");
                 status.set("owner id inválido (precisa de 64 hex chars)".to_string());
                 return;
             };
+            tracing::info!(%signaling_addr, %room_id, %owner_id, "attempting join_room");
             match Session::join_room(signaling_addr, room_id, owner_id).await {
                 Ok(mut s) => {
                     let self_id = s.self_id();
+                    tracing::info!(%self_id, "join_room connected to signaling; posting Join");
                     if let Err(e) = s.join().await {
+                        tracing::error!(error = %format!("{e:#}"), "post Join failed");
                         status.set(format!("failed to post Join: {e:#}"));
                         return;
                     }
+                    tracing::info!("Join posted; connecting to owner");
                     if let Err(e) = s
                         .connect_to_peer(owner_id, Duration::from_millis(50), None)
                         .await
                     {
+                        tracing::error!(error = %format!("{e:#}"), "connect_to_peer(owner) failed");
                         status.set(format!("failed to connect to owner: {e:#}"));
                         return;
                     }
+                    tracing::info!(%self_id, "connected to owner");
                     status.set(format!("entrou na sala. self: {self_id}"));
                     let s = Arc::new(Mutex::new(s));
                     session.set(Some(s.clone()));
@@ -214,7 +244,10 @@ fn App() -> Element {
                     start_room_receiver(s.clone(), messages);
                     refresh_log(&s, messages).await;
                 }
-                Err(e) => status.set(format!("failed to join room: {e:#}")),
+                Err(e) => {
+                    tracing::error!(error = %format!("{e:#}"), "join_room failed");
+                    status.set(format!("failed to join room: {e:#}"));
+                }
             }
         });
     };
@@ -261,12 +294,15 @@ fn App() -> Element {
                 onsubmit: move |evt| {
                     evt.prevent_default();
                     let text = input.read().clone();
+                    tracing::info!(text = %text, has_session = session.read().is_some(), "form submitted (send)");
                     if text.is_empty() {
+                        tracing::warn!("send submitted with empty text, ignoring");
                         return;
                     }
                     let current = session.read().clone();
                     spawn(async move {
                         let Some(current) = current else {
+                            tracing::warn!("send attempted with no active session");
                             status.set("sem sessão ativa — crie ou entre numa sala primeiro".to_string());
                             return;
                         };
@@ -275,11 +311,17 @@ fn App() -> Element {
                             s.send_text(text.clone()).await
                         };
                         match result {
-                            Ok(()) => refresh_log(&current, messages).await,
+                            Ok(()) => {
+                                tracing::info!("send_text ok");
+                                refresh_log(&current, messages).await;
+                            }
                             // Surfaced instead of swallowed: silently failing here is
                             // exactly what made a real send failure look like "nothing
                             // happened" during manual testing.
-                            Err(e) => status.set(format!("falha ao enviar: {e:#}")),
+                            Err(e) => {
+                                tracing::error!(error = %format!("{e:#}"), "send_text failed");
+                                status.set(format!("falha ao enviar: {e:#}"));
+                            }
                         }
                     });
                     input.set(String::new());
