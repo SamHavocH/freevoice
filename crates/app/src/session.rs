@@ -30,6 +30,30 @@ use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::sync::Mutex;
 
+/// `UdpSocket::bind("0.0.0.0:0")` (or `[::]:0`) accepts on every interface,
+/// but `local_addr()` then reports that same wildcard address back — which
+/// is a *listen* address, not something a peer can ever send a packet *to*.
+/// Advertising it verbatim as our dial-back candidate means every punch
+/// from the other side goes nowhere, silently. There's no real
+/// address-discovery (`corrente_net::identify`) wired in yet — see
+/// CLAUDE.md — so for now this substitutes the loopback address, which is
+/// at least correct for same-machine dev testing (the only case this app
+/// has actually been run against so far).
+fn advertisable(addr: SocketAddr) -> SocketAddr {
+    if addr.ip().is_unspecified() {
+        SocketAddr::new(
+            if addr.is_ipv6() {
+                std::net::Ipv6Addr::LOCALHOST.into()
+            } else {
+                std::net::Ipv4Addr::LOCALHOST.into()
+            },
+            addr.port(),
+        )
+    } else {
+        addr
+    }
+}
+
 pub struct Session {
     self_id: PeerId,
     signaling: LocalSignaling,
@@ -149,7 +173,7 @@ impl Session {
         assumed_rtt: Duration,
         relay_addr: Option<SocketAddr>,
     ) -> Result<ConnectionPath> {
-        let room_local_addr = self.room_socket.local_addr()?;
+        let room_local_addr = advertisable(self.room_socket.local_addr()?);
         let established = connection::establish_with_upgrade(
             &self.signaling,
             self.room_socket.as_ref(),
@@ -179,7 +203,7 @@ impl Session {
         };
         self.room.set_link(peer_id, room_link);
 
-        let audio_local_addr = self.audio_socket.local_addr()?;
+        let audio_local_addr = advertisable(self.audio_socket.local_addr()?);
         if let Ok(audio_established) = connection::establish_direct(
             &self.signaling,
             self.audio_socket.as_ref(),
