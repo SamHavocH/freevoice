@@ -197,9 +197,20 @@ Nada fora de `crates/signal` pode saber qual implementação está ativa.
     novos (join além da capacidade, leave depois nega texto, sala errada, assinatura adulterada
     ainda cai no `LogError` de baixo, etc.). 25 testes no `core` agora.
 
-  **Ainda falta pro M3:** entrega de mensagem de verdade pelo canal de dados (`corrente-net`) — hoje
-  `RoomLog` só valida e guarda local, não trafega nada — e o mesh de áudio pra até 8 peers com VAD.
-  É a maior parte do M3 ainda.
+  - `core::room::Room::joining` — construtor que semeia estado local pra quem tá entrando numa sala
+    (id/dono aprendidos via `Invitation`), só o dono como membro conhecido até o log preencher o
+    resto.
+  - `net::room_session::RoomSession` — liga `RoomLog` à rede de verdade: `post()` assina, valida e
+    guarda local; `broadcast()` manda pra cada peer conhecido (UDP direto ou via relay,
+    `relay_node::forward`); `receive_bytes()` decodifica e aplica pela mesma validação que uma
+    entrada local passa. Dois testes ponta-a-ponta: Alice cria sala, Bob entra, os dois trocam texto
+    de verdade sobre UDP em loopback e os logs convergem; e o mesmo fluxo através de um relay vivo.
+
+  **Ainda falta pro M3:** mesh de áudio pra até 8 peers com VAD (a parte de texto/estado de sala já
+  tá substancialmente ligada agora). Falta também: propagação de entrada pra >2 peers (hoje
+  `RoomSession` manda pra cada link individualmente, não testado com mais de 2), e detectar/lidar
+  com mensagens fora de ordem ou perdidas na entrega (hoje assume entrega confiável, que UDP não
+  garante).
 - **M4**: não iniciado.
 
 ## Notas de ambiente (Windows)
