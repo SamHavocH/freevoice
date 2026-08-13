@@ -59,6 +59,17 @@ impl Room {
         }
     }
 
+    /// Seeds local state for a room this peer is *joining* (its id/owner
+    /// learned from an [`crate::invite::Invitation`]) — starts knowing only
+    /// the owner as a member, a conservative baseline. Replaying the room's
+    /// log of `Join`/`Leave` entries (see [`crate::room_log::RoomLog`])
+    /// fills in the rest.
+    pub fn joining(id: RoomId, owner: PeerId) -> Self {
+        let mut members = BTreeSet::new();
+        members.insert(owner);
+        Self { id, owner, members }
+    }
+
     pub fn members(&self) -> &BTreeSet<PeerId> {
         &self.members
     }
@@ -148,5 +159,15 @@ mod tests {
         let a = Room::new(peer());
         let b = Room::new(peer());
         assert_ne!(a.id, b.id);
+    }
+
+    #[test]
+    fn joining_starts_with_only_the_owner_known() {
+        let owner = peer();
+        let id = RoomId::random();
+        let room = Room::joining(id, owner);
+        assert_eq!(room.id, id);
+        assert_eq!(room.len(), 1);
+        assert!(room.contains(&owner));
     }
 }

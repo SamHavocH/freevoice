@@ -14,7 +14,7 @@ webrtc.workspace = true
 serde.workspace = true
 ciborium.workspace = true
 rand.workspace = true
+ed25519-dalek.workspace = true
 
 [dev-dependencies]
-ed25519-dalek.workspace = true
 corrente-signal = { workspace = true, features = ["dev-signaling"] }

@@ -7,6 +7,7 @@ pub mod path;
 pub mod reachability;
 pub mod relay;
 pub mod relay_node;
+pub mod room_session;
 pub mod transport;
 pub mod upgrade;
 pub mod wire;
