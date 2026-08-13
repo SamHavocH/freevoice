@@ -149,14 +149,24 @@ Nada fora de `crates/signal` pode saber qual implementação está ativa.
     política (sala usável na hora) sem a complexidade extra. Dois testes: direto ganha mesmo com
     relay já registrado; direto falha e cai pra `Relayed` em vez de erro.
 
+  - `connection::request_relay`/`serve_relay_requests` — handshake `RelayAllocateRequest`/
+    `Grant`/`Denied` de verdade: quem quer relay pede a um candidato (escolhido via
+    `relay::select_relay`), quem serve responde grant só se `relay::may_act_as_relay` disser que tá
+    elegível agora, com o endereço do socket onde já está rodando `relay_node::run_relay_node`.
+    Testado: servidor elegível concede e o endereço bate com o relay real rodando; servidor
+    `Private` nega.
+
   **Ainda falta pro M1 fechar (refinamentos, não bloqueadores):**
   - Nenhuma validação real em duas máquinas físicas atrás de NATs distintos — só simulação
     (loopback + NAT simulado em processo). Isso só um teste manual humano resolve.
   - Nenhum uso de `webrtc-rs` ainda — a decisão de escopo foi: M1 estabelece o caminho de dados cru
     (UDP), `webrtc-rs`/DTLS-SRTP entra no M2 pra mídia. Ver ADR 0005.
-  - Seleção de relay (`relay::select_relay`) e o handshake `RelayAllocateRequest`/`Grant` do
-    `wire.rs` não estão ligados a `connection.rs` — hoje `establish`/`establish_with_upgrade`
-    recebem o endereço do relay já pronto via parâmetro.
+  - **Gap arquitetural real**: `serve_relay_requests` precisa ser o único consumidor do
+    `signaling.recv()` daquele peer. Um peer que sirva de relay E ao mesmo tempo estabeleça suas
+    próprias conexões precisa de um roteador de mensagens de sinalização compartilhado — não existe
+    ainda. Hoje cada função (`recv_offer`, `measure_rtt`, `serve_relay_requests`...) faz seu próprio
+    loop privado sobre `signaling.recv()`, o que só funciona se for a única coisa consumindo aquele
+    canal por vez.
 
   Dado que a base de conectividade já está sólida e testada, a decisão foi seguir pro M2 (áudio)
   em vez de fechar esses refinamentos agora — eles não bloqueiam M2/M3.
