@@ -190,10 +190,16 @@ Nada fora de `crates/signal` pode saber qual implementação está ativa.
     Leave}`, round-trip CBOR testado.
   - `core::invite` — `Invitation{room, owner}` assinada de verdade pelo dono (rejeita room_id
     adulterado ou dono forjado), codificada num link base64 URL-safe, round-trip testado.
+  - `core::room_log::RoomLog` — liga `Room` + `Log` + `MessageBody`: uma entrada só é aceita se for
+    da sala certa e o autor puder falar aquilo agora (`Join` soma, capacidade checada antes de
+    escrever no log pra rejeição nunca deixar efeito parcial; `Leave` tira; `Text` exige ser
+    membro). Membership é 100% reconstruível replayando o log — sem estado paralelo. 7 testes
+    novos (join além da capacidade, leave depois nega texto, sala errada, assinatura adulterada
+    ainda cai no `LogError` de baixo, etc.). 25 testes no `core` agora.
 
-  **Ainda falta pro M3:** isso é só o estado — falta ligar mensagens ao `log::Log` por sala (hoje o
-  log é genérico, não sabe de salas), entrega de mensagem de verdade pelo canal de dados
-  (`corrente-net`), e o mesh de áudio pra até 8 peers com VAD. É a maior parte do M3 ainda.
+  **Ainda falta pro M3:** entrega de mensagem de verdade pelo canal de dados (`corrente-net`) — hoje
+  `RoomLog` só valida e guarda local, não trafega nada — e o mesh de áudio pra até 8 peers com VAD.
+  É a maior parte do M3 ainda.
 - **M4**: não iniciado.
 
 ## Notas de ambiente (Windows)
