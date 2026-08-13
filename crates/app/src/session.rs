@@ -38,7 +38,12 @@ pub struct Session {
     /// hold their own handle while `connect_to_peer` still registers new
     /// peers as they're negotiated.
     audio_mesh: Arc<Mutex<AudioMesh>>,
-    room_socket: UdpSocket,
+    /// Shared for the same reason as `audio_socket`: the room-message
+    /// receive loop must be able to block on `recv_from` *without* holding
+    /// the `Session` lock the whole time it's waiting for a packet that may
+    /// never come — see `Session::apply_room_bytes`'s doc comment for why
+    /// that distinction matters.
+    room_socket: Arc<UdpSocket>,
     audio_socket: Arc<UdpSocket>,
 }
 
@@ -85,7 +90,7 @@ impl Session {
             signaling,
             room: room_session,
             audio_mesh,
-            room_socket,
+            room_socket: Arc::new(room_socket),
             audio_socket: Arc::new(audio_socket),
         })
     }
@@ -112,17 +117,25 @@ impl Session {
         self.audio_socket.clone()
     }
 
+    pub fn room_socket_handle(&self) -> Arc<UdpSocket> {
+        self.room_socket.clone()
+    }
+
     /// Posts our own `Join` and broadcasts it — needed before posting
     /// `Text` unless we're the room's owner (who's a member from creation).
     pub async fn join(&mut self) -> Result<()> {
         let entry = self.room.post(MessageContent::Join)?;
-        self.room.broadcast(&self.room_socket, &entry).await?;
+        self.room
+            .broadcast(self.room_socket.as_ref(), &entry)
+            .await?;
         Ok(())
     }
 
     pub async fn send_text(&mut self, text: String) -> Result<()> {
         let entry = self.room.post(MessageContent::Text(text))?;
-        self.room.broadcast(&self.room_socket, &entry).await?;
+        self.room
+            .broadcast(self.room_socket.as_ref(), &entry)
+            .await?;
         Ok(())
     }
 
@@ -139,7 +152,7 @@ impl Session {
         let room_local_addr = self.room_socket.local_addr()?;
         let established = connection::establish_with_upgrade(
             &self.signaling,
-            &self.room_socket,
+            self.room_socket.as_ref(),
             EstablishParams {
                 self_id: self.self_id,
                 peer_id,
@@ -185,12 +198,17 @@ impl Session {
         Ok(established.path)
     }
 
-    /// Waits for and applies one inbound room-message datagram. Intended to
-    /// run in its own loop/task for the lifetime of the session.
-    pub async fn recv_room_message(&mut self) -> Result<()> {
-        let mut buf = vec![0u8; 2048];
-        let (n, _) = self.room_socket.recv_from(&mut buf).await?;
-        self.room.receive_bytes(&buf[..n])?;
+    /// Applies one inbound room-message datagram already read off the wire.
+    ///
+    /// Deliberately split from the actual `recv_from` (see
+    /// `room_socket_handle`): that call can block indefinitely (no peer may
+    /// ever send anything), and earlier this method did the read itself —
+    /// which meant the caller had to hold `Session`'s lock for the entire
+    /// wait, starving every other `Session` method (including `send_text`)
+    /// until *some* datagram arrived. Splitting it means the lock is only
+    /// ever held for this short, synchronous-shaped apply step.
+    pub fn apply_room_bytes(&mut self, bytes: &[u8]) -> Result<()> {
+        self.room.receive_bytes(bytes)?;
         Ok(())
     }
 }

@@ -110,16 +110,36 @@ async fn refresh_log(session: &Arc<Mutex<Session>>, mut view: Signal<Vec<String>
 
 /// Runs forever, applying every inbound room-message datagram and
 /// re-rendering `view` after each one.
+///
+/// Reads off the socket *before* touching the session lock — `recv_from`
+/// can block indefinitely waiting for a peer that may never send anything,
+/// and holding the lock across that wait previously starved every other
+/// `Session` method (send_text included) for as long as this loop had
+/// nothing to receive, which looked exactly like "clicking Enviar does
+/// nothing."
 fn start_room_receiver(session: Arc<Mutex<Session>>, view: Signal<Vec<String>>) {
     spawn(async move {
+        let socket = {
+            let guard = session.lock().await;
+            guard.room_socket_handle()
+        };
+        let mut buf = vec![0u8; 2048];
         loop {
-            let result = {
-                let mut guard = session.lock().await;
-                guard.recv_room_message().await
+            let (n, from) = match socket.recv_from(&mut buf).await {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::error!(%e, "room socket recv failed; receive task ended");
+                    break;
+                }
             };
-            if let Err(e) = result {
-                tracing::error!(%e, "room receive task ended");
-                break;
+            tracing::debug!(%from, bytes = n, "room datagram received");
+            let apply_result = {
+                let mut guard = session.lock().await;
+                guard.apply_room_bytes(&buf[..n])
+            };
+            if let Err(e) = apply_result {
+                tracing::warn!(error = %format!("{e:#}"), "failed to apply inbound room entry");
+                continue;
             }
             refresh_log(&session, view).await;
         }
