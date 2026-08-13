@@ -219,11 +219,17 @@ Nada fora de `crates/signal` pode saber qual implementação está ativa.
 
   Broadcast pra 3+ peers testado (`broadcast_reaches_all_peers_in_a_three_way_room`).
 
-  **Ainda falta pro M3:** nem `AudioMesh` nem `mixer` estão ligados ao pipeline de
-  captura/encode/decode/playback ainda — mesma ressalva do M2, fiação de I/O é trabalho de `app`.
-  Falta também lidar com mensagens fora de ordem/perdidas na entrega (`log::Log::append` hoje exige
-  seq exatamente sequencial por autor; sobre UDP isso significa que uma mensagem perdida ou fora de
-  ordem trava o canal daquele autor até alguém reenviar — não há buffer/reordenação ainda).
+  - `core::reorder_buffer::ReorderBuffer` — segura entrada que chega antes do esperado (não rejeita
+    mais), solta em ordem quando o buraco fecha. Assinatura verificada antes de bufferizar (lixo
+    forjado nunca ocupa espaço), teto de 32 entradas bufferizadas por autor (limita memória contra
+    peer travado bem atrás). Ligado em `RoomSession::receive_bytes` — mensagem fora de ordem sobre
+    UDP não trava mais o canal daquele autor. Testado ponta-a-ponta (`out_of_order_delivery_still_
+    converges`: Text chega antes do Join, fica retido, aplica os dois na ordem certa quando o Join
+    chega).
+
+  **Ainda falta pro M3:** `AudioMesh` e `mixer` ainda não ligados ao pipeline de
+  captura/encode/decode/playback — mesma ressalva do M2, fiação de I/O é trabalho de `app`. Esse é
+  o principal pedaço que falta agora pro M3 fechar de verdade.
 - **M4**: não iniciado.
 
 ## Notas de ambiente (Windows)
