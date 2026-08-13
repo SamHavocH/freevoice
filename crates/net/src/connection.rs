@@ -43,13 +43,18 @@ async fn send(
     Ok(())
 }
 
+/// Reads and decodes the next inbound `SignalMessage`.
+async fn recv_signal(signaling: &impl Signaling) -> Result<(PeerId, SignalMessage), ConnectError> {
+    let (from, payload) = signaling.recv().await?;
+    let msg = ciborium::de::from_reader(&payload[..]).map_err(|_| ConnectError::Decode)?;
+    Ok((from, msg))
+}
+
 async fn recv_offer(
     signaling: &impl Signaling,
 ) -> Result<(SocketAddr, Duration, u64), ConnectError> {
     loop {
-        let (_from, payload) = signaling.recv().await?;
-        let msg: SignalMessage =
-            ciborium::de::from_reader(&payload[..]).map_err(|_| ConnectError::Decode)?;
+        let (_from, msg) = recv_signal(signaling).await?;
         if let SignalMessage::HolePunchOffer {
             candidates,
             measured_rtt,
@@ -78,9 +83,7 @@ pub async fn measure_rtt(
     send(signaling, peer_id, &SignalMessage::Ping { nonce }).await?;
 
     loop {
-        let (from, payload) = signaling.recv().await?;
-        let msg: SignalMessage =
-            ciborium::de::from_reader(&payload[..]).map_err(|_| ConnectError::Decode)?;
+        let (from, msg) = recv_signal(signaling).await?;
         match msg {
             SignalMessage::Ping { nonce: their_nonce } => {
                 send(signaling, from, &SignalMessage::Pong { nonce: their_nonce }).await?;
@@ -250,12 +253,10 @@ pub async fn request_relay(
 ) -> Result<(SocketAddr, u64, Duration), ConnectError> {
     send(signaling, candidate, &SignalMessage::RelayAllocateRequest).await?;
     loop {
-        let (from, payload) = signaling.recv().await?;
+        let (from, msg) = recv_signal(signaling).await?;
         if from != candidate {
             continue;
         }
-        let msg: SignalMessage =
-            ciborium::de::from_reader(&payload[..]).map_err(|_| ConnectError::Decode)?;
         match msg {
             SignalMessage::RelayAllocateGrant {
                 relay_addr,
@@ -288,11 +289,10 @@ pub async fn serve_relay_requests(
     max_duration: Duration,
 ) -> Result<(), ConnectError> {
     loop {
-        let (from, payload) = signaling.recv().await?;
-        let Ok(SignalMessage::RelayAllocateRequest) = ciborium::de::from_reader(&payload[..])
-        else {
+        let (from, msg) = recv_signal(signaling).await?;
+        if !matches!(msg, SignalMessage::RelayAllocateRequest) {
             continue;
-        };
+        }
         let reply = if crate::relay::may_act_as_relay(reachability, link) {
             SignalMessage::RelayAllocateGrant {
                 relay_addr,
