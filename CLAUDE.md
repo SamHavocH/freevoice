@@ -322,11 +322,29 @@ automatizado, porque cada um dependia de duas instâncias de verdade rodando):
   registro (`AudioMesh::is_registered`) só com lock breve depois.
 
 - `core::invite` ligado na UI (`main.rs`) — dono ganha link de convite (`Session::invite_link`,
-  `Invitation` agora carrega também o endereço de signaling, não só room+owner) mostrado no status
-  ao criar sala; segundo lado tem campo "Entrar via link de convite" além do formulário manual.
-  Testado ao vivo em 2026-08-13: link colado conectou a sala com sucesso. **Regressão encontrada no
-  mesmo teste:** áudio que funcionava antes (ver acima) parou de tocar depois dessa mudança — ainda
-  não investigado, adiado a pedido do usuário.
+  `Invitation` agora carrega também o endereço de signaling, não só room+owner); segundo lado tem
+  campo "Entrar via link de convite" além do formulário manual. Copiar link/ID usa
+  `document.execCommand('copy')`, não `navigator.clipboard.writeText` — essa API falha em silêncio
+  sem permissão concedida no host `wry`/WebView2, o que causou um bug real (usuário colava link
+  velho do clipboard sem saber que o botão "copiar" não tinha copiado nada).
+- **Bug real de sincronização de mensagens (2026-08-13), achado só com log ao vivo depois de 3
+  rounds de teste que pareciam aleatórios:** `attempt_join` postava o `Join` do peer que entra
+  *antes* de qualquer link existir — `broadcast` descartava em silêncio ("no links registered").
+  Isso órfã pra sempre a numeração de sequência daquele peer: toda mensagem de texto seguinte
+  chegava no outro lado, decodificava (aparecia no log), mas o `ReorderBuffer` do outro lado
+  segurava pra sempre esperando o seq 0 que nunca vai chegar — nunca aplicada, nunca renderizada.
+  Corrigido invertendo a ordem: conecta com o dono primeiro, só posta `Join` depois que o link
+  existe de verdade. Também adicionado: botão "Enviar" desabilitado + aviso visual quando não tem
+  nenhum link registrado ainda (evita a mesma classe de perda silenciosa pra mensagens de usuário).
+- Indicadores visuais de áudio — "🎤 enviando"/"🔊 recebendo" acendem por instância baseado em
+  atividade real (`run_outbound`: por frame de 20ms via VAD; `run_inbound`: com timeout de 400ms
+  fazendo o papel de decair já que não tem heartbeat de silêncio). Permite comparar lado a lado se
+  áudio tá fluindo nos dois sentidos, não só confiar no ouvido.
+
+**Confirmado ao vivo em 2026-08-13, com log real (não só screenshot) depois do fix do bug acima:**
+texto sincroniza nos dois sentidos de forma confiável (múltiplas rodadas), áudio ouvido e
+confirmado pelos indicadores visuais nos dois lados. M2 e M3 essencialmente fechados pro fluxo
+local (duas instâncias, mesma máquina).
 
 **Ainda não verificado:**
 - Duas máquinas físicas distintas (só testado duas instâncias no mesmo Windows via loopback).
