@@ -5,10 +5,12 @@
 
 use crate::holepunch::dial_delay;
 use crate::path::{log_path_used, ConnectionPath};
+use crate::relay_node;
 use crate::transport::{hole_punch, TransportError};
 use crate::wire::SignalMessage;
 use corrente_core::PeerId;
 use corrente_signal::{SignalError, Signaling};
+use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 use thiserror::Error;
@@ -20,8 +22,10 @@ pub enum ConnectError {
     Signaling(#[from] SignalError),
     #[error("failed to decode signaling payload")]
     Decode,
-    #[error("direct connection failed and no relay is wired up yet: {0}")]
-    NeedsRelay(TransportError),
+    #[error("direct connection failed and no relay was offered: {0}")]
+    NoRelayAvailable(TransportError),
+    #[error("relay registration failed: {0}")]
+    RelayIo(#[from] io::Error),
 }
 
 const HOLE_PUNCH_TIMEOUT: Duration = Duration::from_millis(500);
@@ -64,9 +68,9 @@ async fn recv_offer(
 /// production callers measure this; see `holepunch::dial_delay`'s docs for
 /// why it drives the dial timing).
 ///
-/// Returns the path used on success. On failure, the connection needs a
-/// relay — allocating and using one is not wired into this function yet
-/// (see `relay.rs` for the allocation logic, which is tested standalone).
+/// Returns the path used on success, or the underlying `TransportError` on
+/// failure (the caller decides whether to fall back to a relay — see
+/// [`establish`]).
 pub async fn establish_direct(
     signaling: &impl Signaling,
     socket: &UdpSocket,
@@ -74,7 +78,7 @@ pub async fn establish_direct(
     local_candidate: SocketAddr,
     assumed_rtt: Duration,
     nonce: u64,
-) -> Result<ConnectionPath, ConnectError> {
+) -> Result<ConnectionPath, TransportError> {
     send(
         signaling,
         peer_id,
@@ -84,15 +88,16 @@ pub async fn establish_direct(
             nonce,
         },
     )
-    .await?;
+    .await
+    .map_err(|_| TransportError::PunchTimedOut)?;
 
-    let (peer_addr, _peer_rtt, _peer_nonce) = recv_offer(signaling).await?;
+    let (peer_addr, _peer_rtt, _peer_nonce) = recv_offer(signaling)
+        .await
+        .map_err(|_| TransportError::PunchTimedOut)?;
 
     tokio::time::sleep(dial_delay(assumed_rtt)).await;
 
-    hole_punch(socket, peer_addr, nonce, HOLE_PUNCH_TIMEOUT)
-        .await
-        .map_err(ConnectError::NeedsRelay)?;
+    hole_punch(socket, peer_addr, nonce, HOLE_PUNCH_TIMEOUT).await?;
 
     let path = if peer_addr.is_ipv6() {
         ConnectionPath::DirectIpv6
@@ -101,6 +106,56 @@ pub async fn establish_direct(
     };
     log_path_used(peer_id, path);
     Ok(path)
+}
+
+/// Parameters for [`establish`], grouped to keep the function's argument
+/// count sane.
+pub struct EstablishParams {
+    pub self_id: PeerId,
+    pub peer_id: PeerId,
+    pub local_candidate: SocketAddr,
+    pub assumed_rtt: Duration,
+    pub nonce: u64,
+    /// A relay peer's UDP address, already granted out-of-band via
+    /// `relay::select_relay` + a signaling `RelayAllocateRequest`/`Grant`
+    /// exchange. `None` means no relay is available if direct fails.
+    pub relay_addr: Option<SocketAddr>,
+}
+
+/// [`establish_direct`], falling back to registering with `params.relay_addr`
+/// when the direct attempt fails. On the relay path this only registers —
+/// sending/receiving application data over the relay is the caller's job via
+/// `relay_node::forward`/`recv_delivered`.
+///
+/// This tries direct first and falls back to relay, which is the opposite
+/// order from the "start relayed, race direct in background" policy
+/// `upgrade::UpgradeCoordinator` models — wiring that concurrent version in
+/// is still open work (see CLAUDE.md's M1 status).
+pub async fn establish(
+    signaling: &impl Signaling,
+    socket: &UdpSocket,
+    params: EstablishParams,
+) -> Result<ConnectionPath, ConnectError> {
+    match establish_direct(
+        signaling,
+        socket,
+        params.peer_id,
+        params.local_candidate,
+        params.assumed_rtt,
+        params.nonce,
+    )
+    .await
+    {
+        Ok(path) => Ok(path),
+        Err(direct_err) => {
+            let Some(relay_addr) = params.relay_addr else {
+                return Err(ConnectError::NoRelayAvailable(direct_err));
+            };
+            relay_node::register(socket, relay_addr, params.self_id).await?;
+            log_path_used(params.peer_id, ConnectionPath::Relayed);
+            Ok(ConnectionPath::Relayed)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -148,5 +203,78 @@ mod tests {
 
         assert_eq!(res_a.unwrap(), ConnectionPath::Direct);
         assert_eq!(res_b.unwrap(), ConnectionPath::Direct);
+    }
+
+    /// End-to-end relay fallback: Alice offers a bogus candidate address so
+    /// the direct hole punch can never succeed, forcing `establish` onto the
+    /// relay path. After both sides register with a real relay node, they
+    /// exchange an actual payload through it — proving the fallback isn't
+    /// just a state transition but an actually-usable path.
+    #[tokio::test]
+    async fn falls_back_to_relay_when_direct_punch_fails() {
+        let signal_server = LocalSignalingServer::bind("127.0.0.1:0").await.unwrap();
+        let alice_id = peer();
+        let bob_id = peer();
+
+        let alice_signal = LocalSignaling::connect(signal_server.local_addr, alice_id)
+            .await
+            .unwrap();
+        let bob_signal = LocalSignaling::connect(signal_server.local_addr, bob_id)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let alice_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let bob_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let bob_addr = bob_socket.local_addr().unwrap();
+        // A candidate nobody is listening on: guarantees the punch times out.
+        let unreachable_candidate: SocketAddr = "127.0.0.1:1".parse().unwrap();
+
+        let relay_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let relay_addr = relay_socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ =
+                relay_node::run_relay_node(&relay_socket, 1_000_000, Duration::from_secs(60)).await;
+        });
+
+        let rtt = Duration::from_millis(5);
+        let (res_a, res_b) = tokio::join!(
+            establish(
+                &alice_signal,
+                &alice_socket,
+                EstablishParams {
+                    self_id: alice_id,
+                    peer_id: bob_id,
+                    local_candidate: unreachable_candidate,
+                    assumed_rtt: rtt,
+                    nonce: 2,
+                    relay_addr: Some(relay_addr),
+                },
+            ),
+            establish(
+                &bob_signal,
+                &bob_socket,
+                EstablishParams {
+                    self_id: bob_id,
+                    peer_id: alice_id,
+                    local_candidate: bob_addr,
+                    assumed_rtt: rtt,
+                    nonce: 2,
+                    relay_addr: Some(relay_addr),
+                },
+            ),
+        );
+
+        assert_eq!(res_a.unwrap(), ConnectionPath::Relayed);
+        assert_eq!(res_b.unwrap(), ConnectionPath::Relayed);
+
+        relay_node::forward(&alice_socket, relay_addr, bob_id, b"via relay".to_vec())
+            .await
+            .unwrap();
+        let (from, payload) = relay_node::recv_delivered(&bob_socket, relay_addr)
+            .await
+            .unwrap();
+        assert_eq!(from, alice_id);
+        assert_eq!(payload, b"via relay");
     }
 }
