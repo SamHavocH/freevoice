@@ -45,6 +45,17 @@ pub enum SignalMessage {
     RelayAllocateDenied {
         reason: String,
     },
+
+    /// RTT measurement over the signaling channel itself (see
+    /// `connection::measure_rtt`): the receiver must echo `Pong` immediately
+    /// on receipt, so the round trip approximates the signaling channel's
+    /// latency to that peer.
+    Ping {
+        nonce: u64,
+    },
+    Pong {
+        nonce: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

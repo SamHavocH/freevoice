@@ -12,7 +12,7 @@ use corrente_core::PeerId;
 use corrente_signal::{SignalError, Signaling};
 use std::io;
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::net::UdpSocket;
 
@@ -58,6 +58,35 @@ async fn recv_offer(
                 continue;
             };
             return Ok((addr, measured_rtt, nonce));
+        }
+    }
+}
+
+/// Measures round-trip time to `peer_id` over the signaling channel itself,
+/// by sending a `Ping` and timing the matching `Pong`. While waiting, any
+/// `Ping` this peer receives (e.g. the other side measuring concurrently) is
+/// answered immediately — a real RTT measurement, not the caller-supplied
+/// estimate `establish_direct` otherwise requires.
+pub async fn measure_rtt(
+    signaling: &impl Signaling,
+    peer_id: PeerId,
+    nonce: u64,
+) -> Result<Duration, ConnectError> {
+    let start = Instant::now();
+    send(signaling, peer_id, &SignalMessage::Ping { nonce }).await?;
+
+    loop {
+        let (from, payload) = signaling.recv().await?;
+        let msg: SignalMessage =
+            ciborium::de::from_reader(&payload[..]).map_err(|_| ConnectError::Decode)?;
+        match msg {
+            SignalMessage::Ping { nonce: their_nonce } => {
+                send(signaling, from, &SignalMessage::Pong { nonce: their_nonce }).await?;
+            }
+            SignalMessage::Pong { nonce: got } if got == nonce => {
+                return Ok(start.elapsed());
+            }
+            _ => {}
         }
     }
 }
@@ -276,5 +305,34 @@ mod tests {
             .unwrap();
         assert_eq!(from, alice_id);
         assert_eq!(payload, b"via relay");
+    }
+
+    /// Real RTT measurement over signaling, both sides measuring
+    /// concurrently — each must answer the other's `Ping` while waiting for
+    /// its own `Pong`, or this deadlocks instead of returning a duration.
+    #[tokio::test]
+    async fn measures_real_rtt_over_signaling_concurrently() {
+        let signal_server = LocalSignalingServer::bind("127.0.0.1:0").await.unwrap();
+        let alice_id = peer();
+        let bob_id = peer();
+
+        let alice_signal = LocalSignaling::connect(signal_server.local_addr, alice_id)
+            .await
+            .unwrap();
+        let bob_signal = LocalSignaling::connect(signal_server.local_addr, bob_id)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let (rtt_a, rtt_b) = tokio::join!(
+            measure_rtt(&alice_signal, bob_id, 7),
+            measure_rtt(&bob_signal, alice_id, 9),
+        );
+
+        // Real measurement over a live loopback WebSocket hub: strictly
+        // non-negative and small, not the caller-supplied stand-in the rest
+        // of this module's other tests use.
+        assert!(rtt_a.unwrap() < Duration::from_secs(1));
+        assert!(rtt_b.unwrap() < Duration::from_secs(1));
     }
 }
