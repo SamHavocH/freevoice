@@ -79,18 +79,46 @@ impl AudioMesh {
     /// address that isn't a known peer are ignored (silently dropped) —
     /// same posture as the rest of this crate's UDP handling toward
     /// unsolicited traffic.
+    ///
+    /// Convenience wrapper around `recv_datagram` for callers (tests) that
+    /// don't need to hold `self`'s lock separately from the wait. See
+    /// `recv_datagram`'s doc comment for why real callers behind a shared
+    /// `Mutex<AudioMesh>` must call that instead.
     pub async fn recv_frame(&self, socket: &UdpSocket) -> io::Result<(PeerId, u64, Vec<u8>)> {
-        let mut buf = vec![0u8; MAX_DATAGRAM];
         loop {
-            let (n, from_addr) = socket.recv_from(&mut buf).await?;
-            let Ok(frame) = ciborium::de::from_reader::<AudioFrame, _>(&buf[..n]) else {
-                continue;
-            };
-            if self.peers.get(&frame.from) != Some(&from_addr) {
+            let (from, seq, opus, from_addr) = recv_datagram(socket).await?;
+            if self.peers.get(&from) != Some(&from_addr) {
                 continue; // not a registered peer at that address
             }
-            return Ok((frame.from, frame.seq, frame.opus));
+            return Ok((from, seq, opus));
         }
+    }
+
+    /// `true` if `addr` is `peer`'s currently registered address — the
+    /// validation step `recv_datagram`'s callers run *after* the blocking
+    /// receive, under a lock held only for this check.
+    pub fn is_registered(&self, peer: &PeerId, addr: &SocketAddr) -> bool {
+        self.peers.get(peer) == Some(addr)
+    }
+}
+
+/// Reads and decodes one inbound audio datagram. Deliberately takes no
+/// `&self` / holds no `AudioMesh` lock: this can block indefinitely (no
+/// peer may ever send a frame), and a caller sharing the mesh behind
+/// `Arc<Mutex<AudioMesh>>` (see `app::audio_session::run_inbound`) must not
+/// hold that lock across this wait — a real live test showed exactly the
+/// failure mode this causes: `connect_to_peer`'s own `set_peer` call sat
+/// blocked on the same mutex, forever, because the inbound loop already
+/// held it waiting on a frame that never arrived. Same shape of bug as the
+/// two earlier session-lock deadlocks.
+pub async fn recv_datagram(socket: &UdpSocket) -> io::Result<(PeerId, u64, Vec<u8>, SocketAddr)> {
+    let mut buf = vec![0u8; MAX_DATAGRAM];
+    loop {
+        let (n, from_addr) = socket.recv_from(&mut buf).await?;
+        let Ok(frame) = ciborium::de::from_reader::<AudioFrame, _>(&buf[..n]) else {
+            continue;
+        };
+        return Ok((frame.from, frame.seq, frame.opus, from_addr));
     }
 }
 

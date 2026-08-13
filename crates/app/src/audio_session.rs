@@ -20,7 +20,7 @@ use corrente_audio::aec::NoopEchoCanceller;
 use corrente_audio::codec::FRAME_SIZE_SAMPLES;
 use corrente_audio::pipeline::{InboundPipeline, OutboundPipeline};
 use corrente_core::PeerId;
-use corrente_net::audio_mesh::AudioMesh;
+use corrente_net::audio_mesh::{recv_datagram, AudioMesh};
 use std::collections::HashMap;
 use std::sync::mpsc as std_mpsc;
 use std::sync::Arc;
@@ -82,6 +82,10 @@ pub async fn run_outbound(
 /// per-sender and must not be shared across peers), and forwards the
 /// decoded PCM to playback. See the module docs for the multi-speaker
 /// mixing limitation.
+///
+/// The blocking receive (`recv_datagram`) deliberately runs *without*
+/// holding `mesh`'s lock — see that function's doc comment. Only the
+/// registration check afterward takes the lock, and only briefly.
 pub async fn run_inbound(
     socket: Arc<UdpSocket>,
     mesh: Arc<Mutex<AudioMesh>>,
@@ -89,7 +93,10 @@ pub async fn run_inbound(
 ) -> Result<()> {
     let mut decoders: HashMap<PeerId, InboundPipeline> = HashMap::new();
     loop {
-        let (from, _seq, packet) = mesh.lock().await.recv_frame(&socket).await?;
+        let (from, _seq, packet, from_addr) = recv_datagram(&socket).await?;
+        if !mesh.lock().await.is_registered(&from, &from_addr) {
+            continue; // not a registered peer at that address
+        }
         let decoder = match decoders.entry(from) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(v) => v.insert(InboundPipeline::new()?),
