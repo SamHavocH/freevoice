@@ -9,6 +9,7 @@
 use crate::relay_node;
 use corrente_core::log::{self, Entry, LogError};
 use corrente_core::message::{self, MessageContent};
+use corrente_core::reorder_buffer::ReorderBuffer;
 use corrente_core::room::Room;
 use corrente_core::room_log::{RoomLog, RoomLogError};
 use corrente_core::PeerId;
@@ -47,6 +48,7 @@ pub struct RoomSession {
     self_id: PeerId,
     self_key: SigningKey,
     links: BTreeMap<PeerId, PeerLink>,
+    reorder: ReorderBuffer,
 }
 
 impl RoomSession {
@@ -57,6 +59,7 @@ impl RoomSession {
             self_id,
             self_key,
             links: BTreeMap::new(),
+            reorder: ReorderBuffer::new(),
         }
     }
 
@@ -115,11 +118,19 @@ impl RoomSession {
         Ok(())
     }
 
-    /// Applies a remote entry received off the wire, running it through the
-    /// exact same validation a locally-posted entry gets.
+    /// Applies a remote entry received off the wire. UDP doesn't guarantee
+    /// order, so this routes through `ReorderBuffer` first: an entry that
+    /// arrives ahead of its author's expected sequence is buffered (not an
+    /// error) rather than rejected, and released — along with anything
+    /// else it was blocking — once the gap fills. Whatever comes out ready
+    /// is applied through the same `RoomLog::append` validation a
+    /// locally-posted entry gets.
     pub fn receive_bytes(&mut self, bytes: &[u8]) -> Result<(), SessionError> {
         let entry: Entry = ciborium::de::from_reader(bytes)?;
-        self.log.append(entry)?;
+        let expected = self.log.next_seq_for(&entry.author);
+        for ready in self.reorder.accept(expected, entry) {
+            self.log.append(ready)?;
+        }
         Ok(())
     }
 }
@@ -184,6 +195,43 @@ mod tests {
 
         // bob's Join (received) + alice's own Text (posted) + bob's reply (received)
         assert_eq!(alice.entries().len(), 3);
+    }
+
+    /// UDP doesn't guarantee order. Deliver Bob's two entries to Alice out
+    /// of order (his Text — seq 1 — before his Join — seq 0) and confirm
+    /// the reorder buffer holds the Text until the Join arrives, then
+    /// applies both in the correct order instead of rejecting the Text for
+    /// arriving "early" or, worse, permanently stalling Bob's channel.
+    #[tokio::test]
+    async fn out_of_order_delivery_still_converges() {
+        let (alice_key, alice_id) = keypair();
+        let (bob_key, bob_id) = keypair();
+
+        let room = Room::new(alice_id);
+        let room_id = room.id;
+        let mut alice = RoomSession::new(room, alice_key);
+        let mut bob = RoomSession::new(Room::joining(room_id, alice_id), bob_key);
+
+        let join = bob.post(MessageContent::Join).unwrap();
+        let text = bob.post(MessageContent::Text("oi".into())).unwrap();
+
+        let mut join_bytes = Vec::new();
+        ciborium::ser::into_writer(&join, &mut join_bytes).unwrap();
+        let mut text_bytes = Vec::new();
+        ciborium::ser::into_writer(&text, &mut text_bytes).unwrap();
+
+        // Text (seq 1) arrives first: buffered, nothing applied yet — Bob
+        // isn't even a member of Alice's room view at this point.
+        alice.receive_bytes(&text_bytes).unwrap();
+        assert!(!alice.room().contains(&bob_id));
+        assert_eq!(alice.entries().len(), 0);
+
+        // Join (seq 0) arrives: fills the gap, both entries apply in order.
+        alice.receive_bytes(&join_bytes).unwrap();
+        assert!(alice.room().contains(&bob_id));
+        assert_eq!(alice.entries().len(), 2);
+        assert_eq!(alice.entries()[0].seq, 0);
+        assert_eq!(alice.entries()[1].seq, 1);
     }
 
     /// Three peers, not just two: Alice creates the room, Bob and Carol
