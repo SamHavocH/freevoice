@@ -97,9 +97,12 @@ Nada fora de `crates/signal` pode saber qual implementação está ativa.
 - **M-1 (bootstrap do ambiente)**: concluído em 2026-08-12. Rust MSVC + rustfmt/clippy +
   wasm32-unknown-unknown instalados. VS Build Tools 2022 (workload C++ Desktop) instalado via
   winget. `reference/river` e `reference/freenet-core` clonados. CLAUDE.md/AGENTS.md/CONVENTIONS.md
-  /DEVNOTES.md do River lidos. Ferramentas de CLI (`dioxus-cli`, `cargo-make`, `cargo-deny`,
-  `freenet`, `fdev`) instaladas via `cargo install` — ver seção abaixo para status exato no momento
-  em que este documento foi escrito.
+  /DEVNOTES.md do River lidos. Ferramentas de CLI instaladas via `cargo install`: `dx` (dioxus 0.7.10),
+  `freenet` 0.2.125, `fdev` 0.3.287, `cargo-deny` 0.20.2, `cargo-make` 0.37.24. `dioxus-cli` só
+  instalou com `cargo install dioxus-cli --locked` — sem `--locked` a resolução padrão de deps puxa
+  uma versão de `git2` incompatível com `auth-git2` (`Cred::credential_helper` não existe nessa
+  versão) e a compilação quebra. Nó Freenet local (`freenet local`) subido uma vez, confirmado
+  respondendo na porta 7509, e derrubado.
 - **M0 (esqueleto)**: workspace, 5 crates, LICENSE, NOTICE, deny.toml, CI (fmt+clippy+test+deny),
   12 ADRs. `core` já tem `identity::PeerId` e `log::{Entry, Log}` (log append-only assinado
   Ed25519) com testes — as demais crates (`net`, `signal`, `audio`, `app`) estão vazias além de um
