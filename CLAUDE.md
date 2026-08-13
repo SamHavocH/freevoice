@@ -131,20 +131,27 @@ Nada fora de `crates/signal` pode saber qual implementação está ativa.
   - `crates/net/tests/nat_holepunch.rs` — NAT simulado de verdade (cone e simétrico) sobre sockets
     UDP reais em loopback: `full_cone_to_full_cone_connects_directly` e
     `symmetric_to_symmetric_cannot_connect_directly`, os dois casos pedidos no critério de aceite.
-  - `cargo test --workspace --all-features` verde (22+ testes), clippy limpo com `--all-features`,
+  - `net::relay_node` — relay de verdade: `Register`/`Forward`/`Delivered` sobre UDP, aplicando as
+    invariantes de `relay::Allocation` por peer registrado. `connection::establish` cai pra esse
+    fallback quando o punch direto falha; teste força a falha do punch e confirma que dado
+    realmente trafega pelo relay (não só a transição de estado).
+  - `cargo test --workspace --all-features` verde (25+ testes), clippy limpo com `--all-features`,
     CI atualizada pra rodar com `--all-features` (senão o código atrás de `dev-signaling` não era
     checado).
 
   **Ainda falta pro M1 fechar:**
-  - Fallback pra relay não está fisicamente ligado em `establish_direct` — ele retorna
-    `NeedsRelay` na falha, mas não aloca/usa um relay de verdade ainda (a lógica de `relay.rs` está
-    testada isolada, não integrada ao fluxo).
+  - `establish` tenta direto e só depois cai pro relay (sequencial) — a política real da CLAUDE.md
+    é "começa relayed, tenta direto em paralelo, fecha relay ao conseguir", que é exatamente o que
+    `upgrade::UpgradeCoordinator` já modela e testa, mas ainda não está ligado em `connection.rs`.
   - Nenhuma validação real em duas máquinas físicas atrás de NATs distintos — só simulação
     (loopback + NAT simulado em processo). Isso só um teste manual humano resolve.
   - Nenhum uso de `webrtc-rs` ainda — a decisão de escopo foi: M1 estabelece o caminho de dados cru
     (UDP), `webrtc-rs`/DTLS-SRTP entra no M2 pra mídia. Ver ADR 0005.
-  - Medição real de RTT não implementada — `establish_direct` recebe `assumed_rtt` de quem chama;
-    quem mede de verdade ainda não existe.
+  - Medição real de RTT não implementada — `establish_direct`/`establish` recebem `assumed_rtt` de
+    quem chama; quem mede de verdade ainda não existe.
+  - Seleção de relay (`relay::select_relay`) e o handshake `RelayAllocateRequest`/`Grant` do
+    `wire.rs` não estão ligados a `connection.rs` — hoje `establish` recebe o endereço do relay já
+    pronto via parâmetro.
 - **M2, M3, M4**: não iniciados.
 
 ## Notas de ambiente (Windows)
