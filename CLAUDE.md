@@ -217,11 +217,13 @@ Nada fora de `crates/signal` pode saber qual implementação está ativa.
     saturado pra vários falantes altos ao mesmo tempo cortarem em vez de estourar em distorção.
     Frame de tamanho errado é pulado, não pânico.
 
+  Broadcast pra 3+ peers testado (`broadcast_reaches_all_peers_in_a_three_way_room`).
+
   **Ainda falta pro M3:** nem `AudioMesh` nem `mixer` estão ligados ao pipeline de
   captura/encode/decode/playback ainda — mesma ressalva do M2, fiação de I/O é trabalho de `app`.
-  Falta também: propagação de mensagem de texto pra >2 peers (hoje `RoomSession` manda pra cada
-  link individualmente, não testado com mais de 2), e lidar com mensagens fora de ordem/perdidas na
-  entrega (hoje assume entrega confiável, que UDP não garante).
+  Falta também lidar com mensagens fora de ordem/perdidas na entrega (`log::Log::append` hoje exige
+  seq exatamente sequencial por autor; sobre UDP isso significa que uma mensagem perdida ou fora de
+  ordem trava o canal daquele autor até alguém reenviar — não há buffer/reordenação ainda).
 - **M4**: não iniciado.
 
 ## Notas de ambiente (Windows)
