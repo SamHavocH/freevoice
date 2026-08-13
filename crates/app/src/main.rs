@@ -163,7 +163,7 @@ fn App() -> Element {
                     let self_id = s.self_id();
                     let room_id = s.room().id;
                     status.set(format!(
-                        "sala criada. signaling: {} — self: {self_id} — room: {room_id}",
+                        "sala criada.\nsignaling: {}\nself (owner): {self_id}\nroom: {room_id}",
                         server.local_addr
                     ));
                     let s = Arc::new(Mutex::new(s));
@@ -171,7 +171,7 @@ fn App() -> Element {
                     start_audio(s.clone());
                     start_room_receiver(s, messages);
                 }
-                Err(e) => status.set(format!("failed to create room: {e}")),
+                Err(e) => status.set(format!("failed to create room: {e:#}")),
             }
         });
     };
@@ -197,14 +197,14 @@ fn App() -> Element {
                 Ok(mut s) => {
                     let self_id = s.self_id();
                     if let Err(e) = s.join().await {
-                        status.set(format!("failed to post Join: {e}"));
+                        status.set(format!("failed to post Join: {e:#}"));
                         return;
                     }
                     if let Err(e) = s
                         .connect_to_peer(owner_id, Duration::from_millis(50), None)
                         .await
                     {
-                        status.set(format!("failed to connect to owner: {e}"));
+                        status.set(format!("failed to connect to owner: {e:#}"));
                         return;
                     }
                     status.set(format!("entrou na sala. self: {self_id}"));
@@ -214,7 +214,7 @@ fn App() -> Element {
                     start_room_receiver(s.clone(), messages);
                     refresh_log(&s, messages).await;
                 }
-                Err(e) => status.set(format!("failed to join room: {e}")),
+                Err(e) => status.set(format!("failed to join room: {e:#}")),
             }
         });
     };
@@ -222,7 +222,7 @@ fn App() -> Element {
     rsx! {
         div {
             h1 { "corrente" }
-            p { "{status}" }
+            p { style: "white-space: pre-line", "{status}" }
             p {
                 "Fone de ouvido obrigatório — cancelamento de eco ainda não implementado (ver ADR 0006)."
             }
@@ -257,31 +257,38 @@ fn App() -> Element {
                     li { "{msg}" }
                 }
             }
-            input {
-                value: "{input}",
-                oninput: move |evt| input.set(evt.value()),
-            }
-            button {
-                onclick: move |_| {
+            form {
+                onsubmit: move |evt| {
+                    evt.prevent_default();
                     let text = input.read().clone();
                     if text.is_empty() {
                         return;
                     }
                     let current = session.read().clone();
                     spawn(async move {
-                        if let Some(current) = current {
-                            let sent = {
-                                let mut s = current.lock().await;
-                                s.send_text(text.clone()).await.is_ok()
-                            };
-                            if sent {
-                                refresh_log(&current, messages).await;
-                            }
+                        let Some(current) = current else {
+                            status.set("sem sessão ativa — crie ou entre numa sala primeiro".to_string());
+                            return;
+                        };
+                        let result = {
+                            let mut s = current.lock().await;
+                            s.send_text(text.clone()).await
+                        };
+                        match result {
+                            Ok(()) => refresh_log(&current, messages).await,
+                            // Surfaced instead of swallowed: silently failing here is
+                            // exactly what made a real send failure look like "nothing
+                            // happened" during manual testing.
+                            Err(e) => status.set(format!("falha ao enviar: {e:#}")),
                         }
                     });
                     input.set(String::new());
                 },
-                "Enviar"
+                input {
+                    value: "{input}",
+                    oninput: move |evt| input.set(evt.value()),
+                }
+                button { r#type: "submit", "Enviar" }
             }
         }
     }
