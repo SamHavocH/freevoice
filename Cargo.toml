@@ -37,6 +37,7 @@ dioxus = { version = "0.7", features = ["desktop"] }
 async-trait = "0.1"
 tokio-tungstenite = "0.24"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+base64 = "0.22"
 
 [profile.release]
 lto = true

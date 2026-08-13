@@ -824,6 +824,7 @@ name = "corrente-core"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "base64",
  "ciborium",
  "ed25519-dalek",
  "rand 0.8.7",
