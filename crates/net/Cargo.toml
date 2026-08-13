@@ -12,3 +12,7 @@ tracing.workspace = true
 webrtc.workspace = true
 serde.workspace = true
 ciborium.workspace = true
+rand.workspace = true
+
+[dev-dependencies]
+ed25519-dalek.workspace = true

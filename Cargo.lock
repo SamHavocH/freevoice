@@ -838,6 +838,8 @@ version = "0.1.0"
 dependencies = [
  "ciborium",
  "corrente-core",
+ "ed25519-dalek",
+ "rand 0.8.7",
  "serde",
  "thiserror 2.0.20",
  "tokio",
