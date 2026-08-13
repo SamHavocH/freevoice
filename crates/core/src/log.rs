@@ -46,6 +46,19 @@ pub struct Log {
     entries: Vec<Entry>,
 }
 
+/// Verifies `entry`'s signature independent of any particular `Log`'s
+/// state — used both by `Log::append` and by anything (like
+/// `ReorderBuffer`) that needs to reject a forged entry before it's even
+/// eligible to be buffered.
+pub fn verify_signature(entry: &Entry) -> Result<(), LogError> {
+    let bytes = signed_bytes(&entry.author, entry.seq, &entry.body)?;
+    entry
+        .author
+        .0
+        .verify(&bytes, &entry.signature)
+        .map_err(|_| LogError::BadSignature)
+}
+
 impl Log {
     pub fn new() -> Self {
         Self::default()
@@ -55,24 +68,23 @@ impl Log {
         &self.entries
     }
 
+    /// The sequence number `author`'s next entry must have to be accepted.
+    pub fn next_seq_for(&self, author: &PeerId) -> u64 {
+        self.entries
+            .iter()
+            .rev()
+            .find(|e| e.author == *author)
+            .map(|e| e.seq + 1)
+            .unwrap_or(0)
+    }
+
     /// Verifies the entry's signature and appends it. Rejects anything that
     /// isn't the author's next sequence number, since the log is append-only
     /// per author and gaps would break replay.
     pub fn append(&mut self, entry: Entry) -> Result<(), LogError> {
-        let bytes = signed_bytes(&entry.author, entry.seq, &entry.body)?;
-        entry
-            .author
-            .0
-            .verify(&bytes, &entry.signature)
-            .map_err(|_| LogError::BadSignature)?;
+        verify_signature(&entry)?;
 
-        let expected = self
-            .entries
-            .iter()
-            .rev()
-            .find(|e| e.author == entry.author)
-            .map(|e| e.seq + 1)
-            .unwrap_or(0);
+        let expected = self.next_seq_for(&entry.author);
         if entry.seq != expected {
             return Err(LogError::OutOfOrder {
                 expected,

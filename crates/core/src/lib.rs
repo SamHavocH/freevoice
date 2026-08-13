@@ -4,6 +4,7 @@ pub mod identity;
 pub mod invite;
 pub mod log;
 pub mod message;
+pub mod reorder_buffer;
 pub mod room;
 pub mod room_log;
 

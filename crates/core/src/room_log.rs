@@ -47,6 +47,14 @@ impl RoomLog {
         self.log.entries()
     }
 
+    /// The sequence number `author`'s next entry must have to be accepted.
+    /// Callers buffering out-of-order network arrivals (see
+    /// `crate::reorder_buffer::ReorderBuffer`) use this to know when a
+    /// buffered entry has become appendable.
+    pub fn next_seq_for(&self, author: &crate::identity::PeerId) -> u64 {
+        self.log.next_seq_for(author)
+    }
+
     /// Validates the entry against current room state (right room, sender
     /// allowed to say this), then appends it — which independently
     /// verifies the signature and sequence number (see `log::Log::append`).
