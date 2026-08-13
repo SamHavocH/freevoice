@@ -156,7 +156,27 @@ Nada fora de `crates/signal` pode saber qual implementação está ativa.
 
   Dado que a base de conectividade já está sólida e testada, a decisão foi seguir pro M2 (áudio)
   em vez de fechar esses refinamentos agora — eles não bloqueiam M2/M3.
-- **M2, M3, M4**: não iniciados.
+- **M2 (áudio 1:1)**: em andamento, 2026-08-12.
+  - `audio::codec` — Opus mono 48kHz via `audiopus`, frames de 20ms (960 amostras), round-trip
+    testado (encode→decode preserva tamanho do frame, packet comprime), mais decodificação de
+    perda (`decode_loss_concealment`) usando a concealment nativa do Opus.
+  - `audio::vad` — VAD por energia RMS com limiar e janela de "hangover" (não corta no meio da
+    fala), testado.
+  - `audio::aec` — trait `EchoCanceller` + `NoopEchoCanceller`. Slot pronto pro AEC de verdade
+    entrar depois sem tocar no resto do pipeline. MVP assume fone (ADR 0006).
+  - `audio::capture`/`audio::playback` — `cpal` real (WASAPI no Windows, sem dependência extra),
+    thread dedicada pra callback de áudio, frames de tamanho fixo via channel.
+
+  **Não verificado nesta sessão:** captura/playback via `cpal` não tem teste automatizado possível
+  (precisa microfone/alto-falante reais, que não existem neste sandbox). O código compila e segue a
+  API do cpal corretamente, mas **precisa de verificação humana em hardware real** antes de
+  considerar o M2 fechado — o critério de aceite do M2 (conversa audível entre duas máquinas,
+  latência boca-a-ouvido medida) só um humano com fone confirma.
+
+  **Ainda falta pro M2 fechar:** o pipeline não está ligado ponta-a-ponta ainda — falta compor
+  capture → VAD → AEC(no-op) → Opus encode → transporte de rede (`corrente-net`), e o caminho
+  inverso decode → playback. Cada peça existe e funciona isolada; a fiação final falta.
+- **M3, M4**: não iniciados.
 
 ## Notas de ambiente (Windows)
 
