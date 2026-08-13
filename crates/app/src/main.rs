@@ -37,7 +37,70 @@ fn main() {
         )
     });
     tracing_subscriber::fmt().with_env_filter(filter).init();
-    dioxus::launch(App);
+
+    // Fixed 2:3 (width:height) window, not resizable — this is a chat
+    // sidebar, not a document window, so a locked narrow-tall shape beats
+    // fighting a free-form layout at arbitrary aspect ratios.
+    let window = dioxus::desktop::WindowBuilder::new()
+        .with_title("corrente")
+        .with_inner_size(dioxus::desktop::LogicalSize::new(480.0, 720.0))
+        .with_resizable(false);
+    let config = dioxus::desktop::Config::new().with_window(window);
+    dioxus::LaunchBuilder::desktop()
+        .with_cfg(config)
+        .launch(App);
+}
+
+/// Escapes `s` as a JS double-quoted string literal, for building a small
+/// `evaluate_script` call — not a general JS encoder, just enough for the
+/// plain-ASCII ids/links/hex this app ever copies.
+fn js_string_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Copies `text` to the system clipboard via the webview's own JS engine —
+/// there's no native clipboard-write API in `dioxus_desktop` itself.
+///
+/// Uses the legacy `document.execCommand('copy')` path (a hidden, selected
+/// textarea) rather than `navigator.clipboard.writeText` — the modern
+/// Clipboard API needs a `clipboard-write` permission grant that a bare
+/// `wry`/WebView2 host doesn't have, and it fails there silently (the
+/// promise just rejects; `evaluate_script`'s `Result` only reflects whether
+/// the script was submitted, not whether it succeeded). A live test caught
+/// exactly this: the button "worked" (no error), but the clipboard was
+/// never actually written, so the pasted link was silently stale.
+/// `execCommand('copy')` runs synchronously inside the click handler's user
+/// gesture and needs no extra permission.
+fn copy_to_clipboard(text: &str) {
+    let js = format!(
+        "(function(){{ \
+           var ta = document.createElement('textarea'); \
+           ta.value = {}; \
+           ta.style.position = 'fixed'; \
+           ta.style.left = '-9999px'; \
+           document.body.appendChild(ta); \
+           ta.focus(); \
+           ta.select(); \
+           document.execCommand('copy'); \
+           document.body.removeChild(ta); \
+         }})();",
+        js_string_literal(text)
+    );
+    if let Err(e) = dioxus::desktop::window().webview.evaluate_script(&js) {
+        tracing::warn!(%e, "clipboard copy failed");
+    }
 }
 
 /// Spawns the two long-running audio tasks for `session`: capture -> AEC ->
@@ -199,9 +262,17 @@ async fn connect_with_retry(
 /// infrastructure noted in CLAUDE.md), so this is deliberately a manual,
 /// symmetric action on both ends: the "Conectar a peer" button below
 /// exists for exactly this.
-async fn connect_peer(session: &Arc<Mutex<Session>>, peer_id: PeerId, mut status: Signal<String>) {
+async fn connect_peer(
+    session: &Arc<Mutex<Session>>,
+    peer_id: PeerId,
+    mut status: Signal<String>,
+    mut has_peer_link: Signal<bool>,
+) {
     match connect_with_retry(session, peer_id).await {
-        Ok(path) => status.set(format!("conectado a {peer_id}: {path:?}")),
+        Ok(path) => {
+            has_peer_link.set(true);
+            status.set(format!("conectado a {peer_id}: {path:?}"));
+        }
         Err(e) => status.set(format!("falha ao conectar a {peer_id}: {e:#}")),
     }
 }
@@ -217,36 +288,47 @@ async fn attempt_join(
     mut session: Signal<Option<Arc<Mutex<Session>>>>,
     messages: Signal<Vec<String>>,
     mut status: Signal<String>,
+    mut my_peer_id: Signal<Option<String>>,
+    mut has_peer_link: Signal<bool>,
     input_device: Option<String>,
     output_device: Option<String>,
 ) {
     tracing::info!(%signaling_addr, %room_id, %owner_id, "attempting join_room");
     match Session::join_room(signaling_addr, room_id, owner_id).await {
-        Ok(mut s) => {
+        Ok(s) => {
             let self_id = s.self_id();
-            tracing::info!(%self_id, "join_room connected to signaling; posting Join");
-            if let Err(e) = s.join().await {
-                tracing::error!(error = %format!("{e:#}"), "post Join failed");
-                status.set(format!("failed to post Join: {e:#}"));
-                return;
-            }
-            tracing::info!(%self_id, "Join posted; connecting to owner");
+            tracing::info!(%self_id, "join_room connected to signaling; connecting to owner");
             // Both sides must call connect_to_peer independently for the
             // hole punch to work (see connect_peer's doc comment) — show
             // this peer's id *now*, before the up-to-30s wait, so the user
-            // has time to paste it into the owner's "Conectar a peer"
-            // field while this is still waiting.
-            status.set(format!(
-                "entrando… seu id (cole no \"Conectar a peer\" do dono): {self_id}"
-            ));
+            // has time to send it to the owner (out of band) to paste into
+            // "Conectar a peer" while this is still waiting.
+            my_peer_id.set(Some(self_id.to_string()));
+            status.set("entrando…".to_string());
             let s = Arc::new(Mutex::new(s));
             if let Err(e) = connect_with_retry(&s, owner_id).await {
                 tracing::error!(error = %format!("{e:#}"), "connect_to_peer(owner) failed");
-                status.set(format!("failed to connect to owner: {e:#}"));
+                status.set(format!("falha ao conectar ao dono: {e:#}"));
                 return;
             }
             tracing::info!(%self_id, "connected to owner");
-            status.set(format!("entrou na sala. self: {self_id}"));
+            has_peer_link.set(true);
+            // Posting Join only now — after the owner link exists — is
+            // deliberate: a real live test found that posting it earlier
+            // (before any link was registered) meant `broadcast` silently
+            // dropped it ("no links registered, entry goes nowhere"), which
+            // permanently orphaned this peer's sequence numbering. The
+            // owner's `ReorderBuffer` then buffered every later message
+            // from this peer forever waiting for that missing seq 0 —
+            // decoded (visible in the log) but never applied, so it never
+            // rendered. Posting Join after the link exists means it's
+            // actually delivered, so there's no gap to wait for.
+            if let Err(e) = s.lock().await.join().await {
+                tracing::error!(error = %format!("{e:#}"), "post Join failed");
+                status.set(format!("falha ao postar Join: {e:#}"));
+                return;
+            }
+            status.set("entrou na sala.".to_string());
             session.set(Some(s.clone()));
             start_audio(s.clone(), input_device, output_device);
             start_room_receiver(s.clone(), messages);
@@ -254,7 +336,7 @@ async fn attempt_join(
         }
         Err(e) => {
             tracing::error!(error = %format!("{e:#}"), "join_room failed");
-            status.set(format!("failed to join room: {e:#}"));
+            status.set(format!("falha ao entrar na sala: {e:#}"));
         }
     }
 }
@@ -285,6 +367,18 @@ fn App() -> Element {
     let messages = use_signal(Vec::<String>::new);
     let mut input = use_signal(String::new);
     let mut status = use_signal(|| "".to_string());
+    // Set once we have something copy-able to show — kept out of `status`
+    // so the link/id never has to be displayed in full, just offered as a
+    // one-click copy.
+    let mut invite_link = use_signal(|| None::<String>);
+    let mut my_peer_id = use_signal(|| None::<String>);
+    // Tracks whether at least one peer link is registered — `broadcast()`
+    // silently drops entries when this is false (logs a WARN, but the
+    // sender's UI never showed anything), which a live test showed looking
+    // exactly like "messages only go one way": whichever side clicked
+    // Enviar before its own "Conectar a peer" finished lost that message
+    // forever, no error, no trace in the UI.
+    let has_peer_link = use_signal(|| false);
     // Guards against a double click firing two concurrent create/join
     // attempts — that's what generated four different random identities
     // trying to join the same room during the first manual test (each
@@ -330,12 +424,10 @@ fn App() -> Element {
                 Ok(s) => {
                     let self_id = s.self_id();
                     let room_id = s.room().id;
-                    let link = s.invite_link().unwrap_or("<falha ao gerar link>").to_string();
                     tracing::info!(%self_id, %room_id, "room created");
-                    status.set(format!(
-                        "sala criada.\nlink de convite: {link}\nsignaling: {}\nself (owner): {self_id}\nroom: {room_id}",
-                        server.local_addr
-                    ));
+                    invite_link.set(s.invite_link().map(str::to_string));
+                    my_peer_id.set(Some(self_id.to_string()));
+                    status.set("sala criada.".to_string());
                     let s = Arc::new(Mutex::new(s));
                     session.set(Some(s.clone()));
                     let input = selected_input.read().clone();
@@ -399,6 +491,8 @@ fn App() -> Element {
                 session,
                 messages,
                 status,
+                my_peer_id,
+                has_peer_link,
                 (!input.is_empty()).then_some(input),
                 (!output.is_empty()).then_some(output),
             )
@@ -440,6 +534,8 @@ fn App() -> Element {
                 session,
                 messages,
                 status,
+                my_peer_id,
+                has_peer_link,
                 (!input.is_empty()).then_some(input),
                 (!output.is_empty()).then_some(output),
             )
@@ -449,114 +545,174 @@ fn App() -> Element {
     };
 
     rsx! {
+        // Default body margin plus the root filling 100vh is what caused
+        // the extra whole-page scrollbar on top of the message list's own
+        // — reset it so this div is the only thing that ever sizes the
+        // page, and only the message list (below) scrolls.
+        style { "html, body {{ margin: 0; padding: 0; height: 100%; overflow: hidden; }}" }
         div {
-            h1 { "corrente" }
-            p { style: "white-space: pre-line", "{status}" }
-            p {
-                "Fone de ouvido obrigatório — cancelamento de eco ainda não implementado (ver ADR 0006)."
-            }
+            style: "display: flex; flex-direction: column; height: 100vh; overflow: hidden; \
+                     font-family: sans-serif;",
 
+            // Top: room/device controls, sized to their own content — no
+            // scrollbar of their own, so the message list below is the
+            // only scrolling region in the window.
             div {
-                h3 { "Dispositivos de áudio" }
-                label {
-                    "Entrada (microfone): "
-                    select {
-                        value: "{selected_input}",
-                        onchange: move |evt| selected_input.set(evt.value()),
-                        option { value: "", "Padrão do sistema" }
-                        for name in input_devices.read().iter() {
-                            option { value: "{name}", "{name}" }
+                style: "flex: 0 0 auto; padding: 0.5em;",
+
+                h1 { style: "margin: 0 0 0.25em 0; font-size: 1.2em;", "corrente" }
+                if !status.read().is_empty() {
+                    p { style: "white-space: pre-line; margin: 0.25em 0;", "{status}" }
+                }
+                p {
+                    style: "font-size: 0.85em; color: #666; margin: 0.25em 0;",
+                    "Fone de ouvido obrigatório — sem cancelamento de eco (ver ADR 0006)."
+                }
+
+                div {
+                    h3 { style: "margin: 0.5em 0 0.25em 0;", "Dispositivos de áudio" }
+                    label {
+                        "Entrada: "
+                        select {
+                            value: "{selected_input}",
+                            onchange: move |evt| selected_input.set(evt.value()),
+                            option { value: "", "Padrão do sistema" }
+                            for name in input_devices.read().iter() {
+                                option { value: "{name}", "{name}" }
+                            }
+                        }
+                    }
+                    br {}
+                    label {
+                        "Saída: "
+                        select {
+                            value: "{selected_output}",
+                            onchange: move |evt| selected_output.set(evt.value()),
+                            option { value: "", "Padrão do sistema" }
+                            for name in output_devices.read().iter() {
+                                option { value: "{name}", "{name}" }
+                            }
                         }
                     }
                 }
-                label {
-                    "Saída (fone/alto-falante): "
-                    select {
-                        value: "{selected_output}",
-                        onchange: move |evt| selected_output.set(evt.value()),
-                        option { value: "", "Padrão do sistema" }
-                        for name in output_devices.read().iter() {
-                            option { value: "{name}", "{name}" }
+
+                if let Some(link) = invite_link.read().clone() {
+                    div {
+                        button {
+                            onclick: move |_| copy_to_clipboard(&link),
+                            "Copiar link de convite"
+                        }
+                    }
+                }
+                if let Some(id) = my_peer_id.read().clone() {
+                    div {
+                        button {
+                            onclick: move |_| copy_to_clipboard(&id),
+                            "Copiar meu ID"
+                        }
+                    }
+                }
+
+                if session.read().is_none() {
+                    div {
+                        button { disabled: "{busy}", onclick: create_room, "Criar sala" }
+                    }
+                    div {
+                        h3 { style: "margin: 0.5em 0 0.25em 0;", "Entrar via link de convite" }
+                        input {
+                            style: "width: 90%;",
+                            placeholder: "cole o link de convite aqui",
+                            value: "{join_link}",
+                            oninput: move |evt| join_link.set(evt.value()),
+                        }
+                        button { disabled: "{busy}", onclick: do_join_link, "Entrar" }
+                    }
+                    details {
+                        summary { "Entrar manualmente (sem link)" }
+                        input {
+                            style: "width: 90%;",
+                            placeholder: "endereço de signaling (ip:porta)",
+                            value: "{join_signaling}",
+                            oninput: move |evt| join_signaling.set(evt.value()),
+                        }
+                        input {
+                            style: "width: 90%;",
+                            placeholder: "room id (hex)",
+                            value: "{join_room_id}",
+                            oninput: move |evt| join_room_id.set(evt.value()),
+                        }
+                        input {
+                            style: "width: 90%;",
+                            placeholder: "owner id (hex)",
+                            value: "{join_owner_id}",
+                            oninput: move |evt| join_owner_id.set(evt.value()),
+                        }
+                        button { disabled: "{busy}", onclick: do_join, "Entrar" }
+                    }
+                }
+
+                if session.read().is_some() {
+                    div {
+                        h3 { style: "margin: 0.5em 0 0.25em 0;", "Conectar a peer" }
+                        p {
+                            style: "font-size: 0.85em; color: #666; margin: 0.25em 0;",
+                            "Cole o ID que o outro lado te mandou; ambos precisam clicar Conectar "
+                            "dentro de ~30s."
+                        }
+                        input {
+                            style: "width: 90%;",
+                            placeholder: "peer id (hex)",
+                            value: "{connect_peer_id}",
+                            oninput: move |evt| connect_peer_id.set(evt.value()),
+                        }
+                        button {
+                            onclick: move |_| {
+                                let Some(current) = session.read().clone() else { return; };
+                                let Some(peer_id) = parse_peer_id(&connect_peer_id.read()) else {
+                                    status.set("peer id inválido (precisa de 64 hex chars)".to_string());
+                                    return;
+                                };
+                                spawn(async move {
+                                    connect_peer(&current, peer_id, status, has_peer_link).await;
+                                });
+                            },
+                            "Conectar"
                         }
                     }
                 }
             }
 
-            if session.read().is_none() {
-                div {
-                    button { disabled: "{busy}", onclick: create_room, "Criar sala" }
-                }
-                div {
-                    h3 { "Entrar via link de convite" }
-                    input {
-                        placeholder: "cole o link de convite aqui",
-                        value: "{join_link}",
-                        oninput: move |evt| join_link.set(evt.value()),
-                    }
-                    button { disabled: "{busy}", onclick: do_join_link, "Entrar" }
-                }
-                div {
-                    h3 { "Entrar em sala existente (manual)" }
-                    input {
-                        placeholder: "endereço de signaling (ip:porta)",
-                        value: "{join_signaling}",
-                        oninput: move |evt| join_signaling.set(evt.value()),
-                    }
-                    input {
-                        placeholder: "room id (hex)",
-                        value: "{join_room_id}",
-                        oninput: move |evt| join_room_id.set(evt.value()),
-                    }
-                    input {
-                        placeholder: "owner id (hex)",
-                        value: "{join_owner_id}",
-                        oninput: move |evt| join_owner_id.set(evt.value()),
-                    }
-                    button { disabled: "{busy}", onclick: do_join, "Entrar" }
-                }
-            }
-
-            if session.read().is_some() {
-                div {
-                    h3 { "Conectar a peer" }
-                    p {
-                        "Sem roteador de sinalização ainda (ver CLAUDE.md) — cada lado precisa "
-                        "clicar Conectar com o id do outro dentro de ~30s pra o hole punch dar certo."
-                    }
-                    input {
-                        placeholder: "peer id (hex)",
-                        value: "{connect_peer_id}",
-                        oninput: move |evt| connect_peer_id.set(evt.value()),
-                    }
-                    button {
-                        onclick: move |_| {
-                            let Some(current) = session.read().clone() else { return; };
-                            let Some(peer_id) = parse_peer_id(&connect_peer_id.read()) else {
-                                status.set("peer id inválido (precisa de 64 hex chars)".to_string());
-                                return;
-                            };
-                            spawn(async move {
-                                connect_peer(&current, peer_id, status).await;
-                            });
-                        },
-                        "Conectar"
-                    }
-                }
-            }
-
+            // The conversation. Only this list scrolls (flex:1 eats
+            // whatever height the controls above don't use); the send box
+            // below it stays pinned to the window's bottom edge.
             ul {
-                style: "max-height: 300px; overflow-y: auto; border: 1px solid #ccc; padding: 0.5em;",
+                style: "flex: 1 1 auto; overflow-y: auto; min-height: 0; margin: 0; \
+                         padding: 0.5em; list-style: none; border-top: 1px solid #ccc;",
                 for msg in messages.read().iter() {
-                    li { "{msg}" }
+                    li { style: "margin-bottom: 0.25em;", "{msg}" }
+                }
+            }
+            if session.read().is_some() && !has_peer_link() {
+                p {
+                    style: "flex: 0 0 auto; margin: 0; padding: 0.25em 0.5em; \
+                             font-size: 0.85em; color: #a00;",
+                    "Nenhum peer conectado ainda — mensagens não seriam entregues."
                 }
             }
             form {
+                style: "flex: 0 0 auto; display: flex; gap: 0.25em; padding: 0.5em; \
+                         border-top: 1px solid #ccc;",
                 onsubmit: move |evt| {
                     evt.prevent_default();
                     let text = input.read().clone();
                     tracing::info!(text = %text, has_session = session.read().is_some(), "form submitted (send)");
                     if text.is_empty() {
                         tracing::warn!("send submitted with empty text, ignoring");
+                        return;
+                    }
+                    if !has_peer_link() {
+                        tracing::warn!("send attempted with no peer link registered, refusing");
+                        status.set("nenhum peer conectado ainda — conecte antes de enviar".to_string());
                         return;
                     }
                     let current = session.read().clone();
@@ -587,10 +743,15 @@ fn App() -> Element {
                     input.set(String::new());
                 },
                 input {
+                    style: "flex: 1 1 auto;",
                     value: "{input}",
                     oninput: move |evt| input.set(evt.value()),
                 }
-                button { r#type: "submit", "Enviar" }
+                button {
+                    r#type: "submit",
+                    disabled: "{!has_peer_link()}",
+                    "Enviar"
+                }
             }
         }
     }
