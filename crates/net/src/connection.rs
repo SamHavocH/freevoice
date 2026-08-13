@@ -187,6 +187,57 @@ pub async fn establish(
     }
 }
 
+/// The policy from CLAUDE.md: register with the relay *first* (near-instant
+/// — one UDP send) so the room is usable immediately, then attempt direct
+/// in the background; when direct succeeds, switch to it. This drives
+/// `upgrade::UpgradeCoordinator` with real events instead of just modeling
+/// them, so the state machine's transitions actually govern what this
+/// function returns. Direct still wins whenever it succeeds, whether or not
+/// a relay was ever offered.
+pub async fn establish_with_upgrade(
+    signaling: &impl Signaling,
+    socket: &UdpSocket,
+    params: EstablishParams,
+) -> Result<ConnectionPath, ConnectError> {
+    let mut coordinator = crate::upgrade::UpgradeCoordinator::new();
+
+    if let Some(relay_addr) = params.relay_addr {
+        relay_node::register(socket, relay_addr, params.self_id).await?;
+        coordinator.handle(crate::upgrade::UpgradeEvent::RelayReady);
+        log_path_used(params.peer_id, ConnectionPath::Relayed);
+    }
+
+    let direct_result = establish_direct(
+        signaling,
+        socket,
+        params.peer_id,
+        params.local_candidate,
+        params.assumed_rtt,
+        params.nonce,
+    )
+    .await;
+
+    match direct_result {
+        Ok(path) => {
+            coordinator.handle(crate::upgrade::UpgradeEvent::DirectSucceeded(path));
+            log_path_used(params.peer_id, path);
+            Ok(path)
+        }
+        Err(direct_err) => {
+            // Relay was already registered up front (if offered at all), so
+            // by the time DirectFailed fires the coordinator's state is
+            // already `Relayed` and this event is a no-op transition — the
+            // action to take is simply "stay on relay if we have one".
+            coordinator.handle(crate::upgrade::UpgradeEvent::DirectFailed);
+            if params.relay_addr.is_some() {
+                Ok(ConnectionPath::Relayed)
+            } else {
+                Err(ConnectError::NoRelayAvailable(direct_err))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,5 +385,127 @@ mod tests {
         // of this module's other tests use.
         assert!(rtt_a.unwrap() < Duration::from_secs(1));
         assert!(rtt_b.unwrap() < Duration::from_secs(1));
+    }
+
+    /// `establish_with_upgrade` registers relay first (per the "start
+    /// relayed" policy), but when direct also succeeds it must still win —
+    /// registering early must not lock the connection onto the relay.
+    #[tokio::test]
+    async fn upgrade_prefers_direct_even_though_relay_was_registered_first() {
+        let signal_server = LocalSignalingServer::bind("127.0.0.1:0").await.unwrap();
+        let alice_id = peer();
+        let bob_id = peer();
+
+        let alice_signal = LocalSignaling::connect(signal_server.local_addr, alice_id)
+            .await
+            .unwrap();
+        let bob_signal = LocalSignaling::connect(signal_server.local_addr, bob_id)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let alice_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let bob_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let alice_addr = alice_socket.local_addr().unwrap();
+        let bob_addr = bob_socket.local_addr().unwrap();
+
+        let relay_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let relay_addr = relay_socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ =
+                relay_node::run_relay_node(&relay_socket, 1_000_000, Duration::from_secs(60)).await;
+        });
+
+        let rtt = Duration::from_millis(5);
+        let (res_a, res_b) = tokio::join!(
+            establish_with_upgrade(
+                &alice_signal,
+                &alice_socket,
+                EstablishParams {
+                    self_id: alice_id,
+                    peer_id: bob_id,
+                    local_candidate: alice_addr,
+                    assumed_rtt: rtt,
+                    nonce: 3,
+                    relay_addr: Some(relay_addr),
+                },
+            ),
+            establish_with_upgrade(
+                &bob_signal,
+                &bob_socket,
+                EstablishParams {
+                    self_id: bob_id,
+                    peer_id: alice_id,
+                    local_candidate: bob_addr,
+                    assumed_rtt: rtt,
+                    nonce: 3,
+                    relay_addr: Some(relay_addr),
+                },
+            ),
+        );
+
+        assert_eq!(res_a.unwrap(), ConnectionPath::Direct);
+        assert_eq!(res_b.unwrap(), ConnectionPath::Direct);
+    }
+
+    /// When direct fails, `establish_with_upgrade` must have already
+    /// registered with the relay (since it does that up front) and report
+    /// `Relayed` rather than erroring.
+    #[tokio::test]
+    async fn upgrade_falls_back_to_relay_when_direct_fails() {
+        let signal_server = LocalSignalingServer::bind("127.0.0.1:0").await.unwrap();
+        let alice_id = peer();
+        let bob_id = peer();
+
+        let alice_signal = LocalSignaling::connect(signal_server.local_addr, alice_id)
+            .await
+            .unwrap();
+        let bob_signal = LocalSignaling::connect(signal_server.local_addr, bob_id)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let alice_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let bob_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let bob_addr = bob_socket.local_addr().unwrap();
+        let unreachable_candidate: SocketAddr = "127.0.0.1:1".parse().unwrap();
+
+        let relay_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let relay_addr = relay_socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ =
+                relay_node::run_relay_node(&relay_socket, 1_000_000, Duration::from_secs(60)).await;
+        });
+
+        let rtt = Duration::from_millis(5);
+        let (res_a, res_b) = tokio::join!(
+            establish_with_upgrade(
+                &alice_signal,
+                &alice_socket,
+                EstablishParams {
+                    self_id: alice_id,
+                    peer_id: bob_id,
+                    local_candidate: unreachable_candidate,
+                    assumed_rtt: rtt,
+                    nonce: 4,
+                    relay_addr: Some(relay_addr),
+                },
+            ),
+            establish_with_upgrade(
+                &bob_signal,
+                &bob_socket,
+                EstablishParams {
+                    self_id: bob_id,
+                    peer_id: alice_id,
+                    local_candidate: bob_addr,
+                    assumed_rtt: rtt,
+                    nonce: 4,
+                    relay_addr: Some(relay_addr),
+                },
+            ),
+        );
+
+        assert_eq!(res_a.unwrap(), ConnectionPath::Relayed);
+        assert_eq!(res_b.unwrap(), ConnectionPath::Relayed);
     }
 }
