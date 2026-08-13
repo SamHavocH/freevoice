@@ -3,5 +3,6 @@
 pub mod aec;
 pub mod capture;
 pub mod codec;
+pub mod pipeline;
 pub mod playback;
 pub mod vad;
