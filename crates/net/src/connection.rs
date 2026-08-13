@@ -31,6 +31,17 @@ pub enum ConnectError {
 }
 
 const HOLE_PUNCH_TIMEOUT: Duration = Duration::from_millis(500);
+/// How long to wait for the peer's `HolePunchOffer` over signaling before
+/// giving up. This is the signaling-exchange step, not the UDP punch itself
+/// (that's `HOLE_PUNCH_TIMEOUT`) — it's generous because, without a
+/// symmetric auto-connect flow, the peer on the other end may need a human
+/// to trigger their own connect attempt. Without this bound, a one-sided
+/// call (the peer never calls `establish_direct`/`establish` back) hangs
+/// forever with no error, which is much harder to diagnose than a clean
+/// timeout — this is exactly what happened during the app's first manual
+/// two-instance test (see CLAUDE.md / the fix commit this constant landed
+/// in).
+const OFFER_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 async fn send(
     signaling: &impl Signaling,
@@ -138,9 +149,11 @@ pub async fn establish_direct(
     .await
     .map_err(|_| TransportError::PunchTimedOut)?;
 
-    let (peer_addr, _peer_rtt, _peer_nonce) = recv_offer(signaling)
-        .await
-        .map_err(|_| TransportError::PunchTimedOut)?;
+    let (peer_addr, _peer_rtt, _peer_nonce) =
+        tokio::time::timeout(OFFER_WAIT_TIMEOUT, recv_offer(signaling))
+            .await
+            .map_err(|_| TransportError::PunchTimedOut)?
+            .map_err(|_| TransportError::PunchTimedOut)?;
 
     tokio::time::sleep(dial_delay(assumed_rtt)).await;
 

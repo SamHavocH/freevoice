@@ -146,6 +146,32 @@ fn start_room_receiver(session: Arc<Mutex<Session>>, view: Signal<Vec<String>>) 
     });
 }
 
+/// Connects to `peer_id` and, on success, registers it as a link. Both
+/// sides of a pair must call this (or `join`'s equivalent) at roughly the
+/// same time for the underlying hole punch to succeed — see
+/// `connection::establish_direct`'s docs. There's no signaling-driven
+/// auto-connect yet (that needs the shared message-router infrastructure
+/// noted in CLAUDE.md), so this is deliberately a manual, symmetric action
+/// on both ends: the "Conectar a peer" button below exists for exactly this.
+async fn connect_peer(session: &Arc<Mutex<Session>>, peer_id: PeerId, mut status: Signal<String>) {
+    tracing::info!(%peer_id, "attempting connect_to_peer");
+    let result = {
+        let mut s = session.lock().await;
+        s.connect_to_peer(peer_id, Duration::from_millis(50), None)
+            .await
+    };
+    match result {
+        Ok(path) => {
+            tracing::info!(%peer_id, ?path, "connected to peer");
+            status.set(format!("conectado a {peer_id}: {path:?}"));
+        }
+        Err(e) => {
+            tracing::error!(%peer_id, error = %format!("{e:#}"), "connect_to_peer failed");
+            status.set(format!("falha ao conectar a {peer_id}: {e:#}"));
+        }
+    }
+}
+
 fn parse_peer_id(hex: &str) -> Option<PeerId> {
     let bytes: [u8; 32] = hex_to_bytes32(hex)?;
     VerifyingKey::from_bytes(&bytes).ok().map(PeerId)
@@ -172,12 +198,24 @@ fn App() -> Element {
     let messages = use_signal(Vec::<String>::new);
     let mut input = use_signal(String::new);
     let mut status = use_signal(|| "".to_string());
+    // Guards against a double click firing two concurrent create/join
+    // attempts — that's what generated four different random identities
+    // trying to join the same room during the first manual test (each
+    // click spawns a brand new Session, since identity is generated fresh
+    // every time).
+    let mut busy = use_signal(|| false);
 
     let mut join_signaling = use_signal(String::new);
     let mut join_room_id = use_signal(String::new);
     let mut join_owner_id = use_signal(String::new);
+    let mut connect_peer_id = use_signal(String::new);
 
     let create_room = move |_| {
+        if *busy.read() {
+            tracing::warn!("Criar sala clicked while already busy, ignoring");
+            return;
+        }
+        busy.set(true);
         tracing::info!("Criar sala clicked");
         spawn(async move {
             let server = match corrente_signal::LocalSignalingServer::bind("127.0.0.1:0").await {
@@ -185,6 +223,7 @@ fn App() -> Element {
                 Err(e) => {
                     tracing::error!(%e, "local signaling bind failed");
                     status.set(format!("failed to start local signaling: {e}"));
+                    busy.set(false);
                     return;
                 }
             };
@@ -208,10 +247,16 @@ fn App() -> Element {
                     status.set(format!("failed to create room: {e:#}"));
                 }
             }
+            busy.set(false);
         });
     };
 
     let do_join = move |_| {
+        if *busy.read() {
+            tracing::warn!("Entrar clicked while already busy, ignoring");
+            return;
+        }
+        busy.set(true);
         let signaling_str = join_signaling.read().clone();
         let room_str = join_room_id.read().clone();
         let owner_str = join_owner_id.read().clone();
@@ -225,16 +270,19 @@ fn App() -> Element {
             let Ok(signaling_addr) = signaling_str.parse::<SocketAddr>() else {
                 tracing::warn!(input = %signaling_str, "invalid signaling address");
                 status.set("endereço de signaling inválido".to_string());
+                busy.set(false);
                 return;
             };
             let Some(room_id) = parse_room_id(&room_str) else {
                 tracing::warn!(input = %room_str, "invalid room id");
                 status.set("room id inválido (precisa de 64 hex chars)".to_string());
+                busy.set(false);
                 return;
             };
             let Some(owner_id) = parse_peer_id(&owner_str) else {
                 tracing::warn!(input = %owner_str, "invalid owner id");
                 status.set("owner id inválido (precisa de 64 hex chars)".to_string());
+                busy.set(false);
                 return;
             };
             tracing::info!(%signaling_addr, %room_id, %owner_id, "attempting join_room");
@@ -245,15 +293,25 @@ fn App() -> Element {
                     if let Err(e) = s.join().await {
                         tracing::error!(error = %format!("{e:#}"), "post Join failed");
                         status.set(format!("failed to post Join: {e:#}"));
+                        busy.set(false);
                         return;
                     }
-                    tracing::info!("Join posted; connecting to owner");
+                    tracing::info!(%self_id, "Join posted; connecting to owner");
+                    // Both sides must call connect_to_peer independently for
+                    // the hole punch to work (see connect_peer's doc comment)
+                    // — show this peer's id *now*, before the up-to-30s wait,
+                    // so the user has time to paste it into the owner's
+                    // "Conectar a peer" field while this is still waiting.
+                    status.set(format!(
+                        "entrando… seu id (cole no \"Conectar a peer\" do dono): {self_id}"
+                    ));
                     if let Err(e) = s
                         .connect_to_peer(owner_id, Duration::from_millis(50), None)
                         .await
                     {
                         tracing::error!(error = %format!("{e:#}"), "connect_to_peer(owner) failed");
                         status.set(format!("failed to connect to owner: {e:#}"));
+                        busy.set(false);
                         return;
                     }
                     tracing::info!(%self_id, "connected to owner");
@@ -269,6 +327,7 @@ fn App() -> Element {
                     status.set(format!("failed to join room: {e:#}"));
                 }
             }
+            busy.set(false);
         });
     };
 
@@ -282,7 +341,7 @@ fn App() -> Element {
 
             if session.read().is_none() {
                 div {
-                    button { onclick: create_room, "Criar sala" }
+                    button { disabled: "{busy}", onclick: create_room, "Criar sala" }
                 }
                 div {
                     h3 { "Entrar em sala existente" }
@@ -301,11 +360,40 @@ fn App() -> Element {
                         value: "{join_owner_id}",
                         oninput: move |evt| join_owner_id.set(evt.value()),
                     }
-                    button { onclick: do_join, "Entrar" }
+                    button { disabled: "{busy}", onclick: do_join, "Entrar" }
+                }
+            }
+
+            if session.read().is_some() {
+                div {
+                    h3 { "Conectar a peer" }
+                    p {
+                        "Sem roteador de sinalização ainda (ver CLAUDE.md) — cada lado precisa "
+                        "clicar Conectar com o id do outro dentro de ~30s pra o hole punch dar certo."
+                    }
+                    input {
+                        placeholder: "peer id (hex)",
+                        value: "{connect_peer_id}",
+                        oninput: move |evt| connect_peer_id.set(evt.value()),
+                    }
+                    button {
+                        onclick: move |_| {
+                            let Some(current) = session.read().clone() else { return; };
+                            let Some(peer_id) = parse_peer_id(&connect_peer_id.read()) else {
+                                status.set("peer id inválido (precisa de 64 hex chars)".to_string());
+                                return;
+                            };
+                            spawn(async move {
+                                connect_peer(&current, peer_id, status).await;
+                            });
+                        },
+                        "Conectar"
+                    }
                 }
             }
 
             ul {
+                style: "max-height: 300px; overflow-y: auto; border: 1px solid #ccc; padding: 0.5em;",
                 for msg in messages.read().iter() {
                     li { "{msg}" }
                 }
