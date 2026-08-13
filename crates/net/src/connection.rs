@@ -26,6 +26,8 @@ pub enum ConnectError {
     NoRelayAvailable(TransportError),
     #[error("relay registration failed: {0}")]
     RelayIo(#[from] io::Error),
+    #[error("relay allocation request was denied: {0}")]
+    RelayDenied(String),
 }
 
 const HOLE_PUNCH_TIMEOUT: Duration = Duration::from_millis(500);
@@ -235,6 +237,74 @@ pub async fn establish_with_upgrade(
                 Err(ConnectError::NoRelayAvailable(direct_err))
             }
         }
+    }
+}
+
+/// Asks `candidate` (already chosen via `relay::select_relay`, from the
+/// pool of `Public` peers outside the room) to act as our relay, and waits
+/// for their answer. This is the client half of the
+/// `RelayAllocateRequest`/`Grant`/`Denied` exchange.
+pub async fn request_relay(
+    signaling: &impl Signaling,
+    candidate: PeerId,
+) -> Result<(SocketAddr, u64, Duration), ConnectError> {
+    send(signaling, candidate, &SignalMessage::RelayAllocateRequest).await?;
+    loop {
+        let (from, payload) = signaling.recv().await?;
+        if from != candidate {
+            continue;
+        }
+        let msg: SignalMessage =
+            ciborium::de::from_reader(&payload[..]).map_err(|_| ConnectError::Decode)?;
+        match msg {
+            SignalMessage::RelayAllocateGrant {
+                relay_addr,
+                max_bytes,
+                max_duration,
+            } => return Ok((relay_addr, max_bytes, max_duration)),
+            SignalMessage::RelayAllocateDenied { reason } => {
+                return Err(ConnectError::RelayDenied(reason))
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The server half: answers every `RelayAllocateRequest` arriving over
+/// `signaling`, granting `relay_addr` (a socket this peer already has
+/// `relay_node::run_relay_node` serving on) when `relay::may_act_as_relay`
+/// says this peer is currently eligible, denying otherwise. Runs forever —
+/// intended as the *only* consumer of `signaling.recv()` for a peer acting
+/// purely as a relay server; a peer that both serves as a relay AND
+/// independently establishes its own connections needs a shared signaling
+/// message router to avoid two consumers racing for the same inbound
+/// stream, which doesn't exist yet (see CLAUDE.md's M1 status).
+pub async fn serve_relay_requests(
+    signaling: &impl Signaling,
+    relay_addr: SocketAddr,
+    reachability: crate::reachability::Reachability,
+    link: crate::relay::LinkKind,
+    max_bytes: u64,
+    max_duration: Duration,
+) -> Result<(), ConnectError> {
+    loop {
+        let (from, payload) = signaling.recv().await?;
+        let Ok(SignalMessage::RelayAllocateRequest) = ciborium::de::from_reader(&payload[..])
+        else {
+            continue;
+        };
+        let reply = if crate::relay::may_act_as_relay(reachability, link) {
+            SignalMessage::RelayAllocateGrant {
+                relay_addr,
+                max_bytes,
+                max_duration,
+            }
+        } else {
+            SignalMessage::RelayAllocateDenied {
+                reason: "not currently eligible to relay".to_string(),
+            }
+        };
+        send(signaling, from, &reply).await?;
     }
 }
 
@@ -507,5 +577,79 @@ mod tests {
 
         assert_eq!(res_a.unwrap(), ConnectionPath::Relayed);
         assert_eq!(res_b.unwrap(), ConnectionPath::Relayed);
+    }
+
+    /// End-to-end relay allocation: a `Public`/`Unmetered` peer runs
+    /// `serve_relay_requests` as its only signaling job; a requester asks
+    /// it via `request_relay` and gets back the address it's actually
+    /// serving `relay_node::run_relay_node` on.
+    #[tokio::test]
+    async fn request_relay_gets_a_grant_from_an_eligible_server() {
+        let signal_server = LocalSignalingServer::bind("127.0.0.1:0").await.unwrap();
+        let relay_id = peer();
+        let requester_id = peer();
+
+        let relay_signal = LocalSignaling::connect(signal_server.local_addr, relay_id)
+            .await
+            .unwrap();
+        let requester_signal = LocalSignaling::connect(signal_server.local_addr, requester_id)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let relay_udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let relay_udp_addr = relay_udp.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ =
+                relay_node::run_relay_node(&relay_udp, 1_000_000, Duration::from_secs(60)).await;
+        });
+
+        tokio::spawn(async move {
+            let _ = serve_relay_requests(
+                &relay_signal,
+                relay_udp_addr,
+                crate::reachability::Reachability::Public,
+                crate::relay::LinkKind::Unmetered,
+                1_000_000,
+                Duration::from_secs(60),
+            )
+            .await;
+        });
+
+        let (granted_addr, max_bytes, _max_duration) =
+            request_relay(&requester_signal, relay_id).await.unwrap();
+        assert_eq!(granted_addr, relay_udp_addr);
+        assert_eq!(max_bytes, 1_000_000);
+    }
+
+    #[tokio::test]
+    async fn request_relay_is_denied_by_a_private_peer() {
+        let signal_server = LocalSignalingServer::bind("127.0.0.1:0").await.unwrap();
+        let relay_id = peer();
+        let requester_id = peer();
+
+        let relay_signal = LocalSignaling::connect(signal_server.local_addr, relay_id)
+            .await
+            .unwrap();
+        let requester_signal = LocalSignaling::connect(signal_server.local_addr, requester_id)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let dummy_addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
+        tokio::spawn(async move {
+            let _ = serve_relay_requests(
+                &relay_signal,
+                dummy_addr,
+                crate::reachability::Reachability::Private,
+                crate::relay::LinkKind::Unmetered,
+                1_000_000,
+                Duration::from_secs(60),
+            )
+            .await;
+        });
+
+        let result = request_relay(&requester_signal, relay_id).await;
+        assert!(matches!(result, Err(ConnectError::RelayDenied(_))));
     }
 }
