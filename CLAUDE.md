@@ -181,7 +181,20 @@ Nada fora de `crates/signal` pode saber qual implementação está ativa.
   de rede (`corrente-net`) nas pontas do `pipeline.rs` — a lógica de composição já está pronta e
   testada, falta só a fiação de I/O, que é trabalho de `app`. Isso, mais a verificação humana em
   hardware real (ver acima), é o que falta fechar o M2.
-- **M3, M4**: não iniciados.
+- **M3 (sala e mensagens)**: em andamento, 2026-08-13.
+  - `core::room` — `Room`/`RoomId`, teto de `MAX_MEMBERS = 8` (tamanho do mesh de áudio), somar
+    membro repetido é no-op, passar do teto é erro. Sem privacidade/criptografia/moderação/árvore
+    de convite — de propósito, fora do escopo do MVP.
+  - `core::message` — `MessageBody{room, content}` (escopa o corpo cru do `log::Entry` a uma sala
+    específica, pra uma entrada não poder ser replayed entre salas) + `MessageContent::{Text, Join,
+    Leave}`, round-trip CBOR testado.
+  - `core::invite` — `Invitation{room, owner}` assinada de verdade pelo dono (rejeita room_id
+    adulterado ou dono forjado), codificada num link base64 URL-safe, round-trip testado.
+
+  **Ainda falta pro M3:** isso é só o estado — falta ligar mensagens ao `log::Log` por sala (hoje o
+  log é genérico, não sabe de salas), entrega de mensagem de verdade pelo canal de dados
+  (`corrente-net`), e o mesh de áudio pra até 8 peers com VAD. É a maior parte do M3 ainda.
+- **M4**: não iniciado.
 
 ## Notas de ambiente (Windows)
 
