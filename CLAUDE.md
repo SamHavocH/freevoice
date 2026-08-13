@@ -179,22 +179,25 @@ Nada fora de `crates/signal` pode saber qual implementação está ativa.
   - `audio::aec` — trait `EchoCanceller` + `NoopEchoCanceller`. Slot pronto pro AEC de verdade
     entrar depois sem tocar no resto do pipeline. MVP assume fone (ADR 0006).
   - `audio::capture`/`audio::playback` — `cpal` real (WASAPI no Windows, sem dependência extra),
-    thread dedicada pra callback de áudio, frames de tamanho fixo via channel.
+    thread dedicada pra callback de áudio, frames de tamanho fixo via channel. Seleção de
+    dispositivo de entrada/saída por nome, com fallback pro padrão do sistema quando não escolhido
+    ou quando o nome escolhido não existe mais (`find_input_device`/`find_output_device`).
 
-  **Não verificado nesta sessão:** captura/playback via `cpal` não tem teste automatizado possível
-  (precisa microfone/alto-falante reais, que não existem neste sandbox). O código compila e segue a
-  API do cpal corretamente, mas **precisa de verificação humana em hardware real** antes de
-  considerar o M2 fechado — o critério de aceite do M2 (conversa audível entre duas máquinas,
-  latência boca-a-ouvido medida) só um humano com fone confirma.
+  **Confirmado em 2026-08-13, ao vivo, duas instâncias no mesmo Windows:** captura/playback via
+  `cpal` funcionam de verdade — usuário ouviu áudio real trafegando entre as duas instâncias
+  (mic → AEC no-op → VAD → Opus → mesh UDP → decode → playback), e confirmou também que os
+  seletores de dispositivo de entrada/saída funcionam (dropdowns listam dispositivos reais,
+  seleção explícita continua tocando áudio). Não tem teste automatizado (precisa hardware real),
+  mas o critério de aceite de áudio audível está atendido — falta ainda testar entre duas máquinas
+  físicas distintas (ver ressalva no M1) e medir latência boca-a-ouvido.
 
   - `audio::pipeline` — `OutboundPipeline` (AEC → VAD → Opus encode, `None` se for silêncio) e
     `InboundPipeline` (decode ou concealment), testados com PCM sintético — não dependem de
     `cpal`/rede, então testáveis sem hardware.
 
-  **Ainda falta pro M2 fechar:** ligar `capture.rs`/`playback.rs` (device I/O real) e o transporte
-  de rede (`corrente-net`) nas pontas do `pipeline.rs` — a lógica de composição já está pronta e
-  testada, falta só a fiação de I/O, que é trabalho de `app`. Isso, mais a verificação humana em
-  hardware real (ver acima), é o que falta fechar o M2.
+  `capture.rs`/`playback.rs` já ligados ao transporte de rede via `app::audio_session` — ver seção
+  própria abaixo. **Falta só pro M2 fechar de vez:** duas máquinas físicas distintas e medição de
+  latência boca-a-ouvido (ver acima).
 - **M3 (sala e mensagens)**: em andamento, 2026-08-13.
   - `core::room` — `Room`/`RoomId`, teto de `MAX_MEMBERS = 8` (tamanho do mesh de áudio), somar
     membro repetido é no-op, passar do teto é erro. Sem privacidade/criptografia/moderação/árvore
@@ -283,7 +286,14 @@ validar", não como "funciona".
    joiner; joiner manda "rwarwa", dono decodifica com sucesso (log `receive_bytes: decoded entry`)
    — não deu tempo de confirmar visualmente na janela porque o processo fechou logo depois do
    `send_text`, mas o dado chegou e foi aplicado ao log, que é a parte que importava validar.
-4. Áudio captura/toca de verdade num fone — **ainda não testado**, precisa de fone real.
+4. Áudio captura/toca de verdade num fone — **confirmado em 2026-08-13**: usuário ouviu áudio
+   real entre as duas instâncias (mic → AEC no-op → VAD → Opus → mesh → decode → playback).
+   Critério de aceite do M2 (conversa audível) atendido.
+5. Seletor de dispositivo de entrada/saída — adicionado depois do teste de áudio, com fallback pro
+   dispositivo padrão do sistema quando nada é escolhido ou quando o nome salvo não existe mais
+   (`corrente_audio::capture::find_input_device` / `playback::find_output_device`). Testado ao vivo
+   nas duas instâncias: dropdowns listam dispositivos reais, seleção explícita continua tocando
+   áudio.
 
 Bugs reais achados e corrigidos só através de teste manual ao vivo (nenhum coberto por teste
 automatizado, porque cada um dependia de duas instâncias de verdade rodando):
@@ -312,7 +322,6 @@ automatizado, porque cada um dependia de duas instâncias de verdade rodando):
   registro (`AudioMesh::is_registered`) só com lock breve depois.
 
 **Ainda não verificado:**
-- Áudio de verdade (captura → rede → playback) num fone físico.
 - Duas máquinas físicas distintas (só testado duas instâncias no mesmo Windows via loopback).
 - Múltiplos ciclos de reconexão/desconexão, mais de 2 peers na sala ao mesmo tempo na UI real
   (testado só par-a-par nesta sessão; 3+ peers só tem cobertura automatizada em `room_session` e
