@@ -105,13 +105,26 @@ impl RoomSession {
     pub async fn broadcast(&self, socket: &UdpSocket, entry: &Entry) -> Result<(), SessionError> {
         let mut buf = Vec::new();
         ciborium::ser::into_writer(entry, &mut buf)?;
+        if self.links.is_empty() {
+            tracing::warn!(
+                seq = entry.seq,
+                "broadcast: no links registered, entry goes nowhere"
+            );
+        }
         for (&peer, link) in &self.links {
             match *link {
                 PeerLink::Direct(addr) => {
-                    let _ = socket.send_to(&buf, addr).await;
+                    tracing::debug!(%peer, %addr, seq = entry.seq, "broadcast: sending direct");
+                    if let Err(e) = socket.send_to(&buf, addr).await {
+                        tracing::warn!(%peer, %addr, error = %e, "broadcast: send_to failed");
+                    }
                 }
                 PeerLink::Relayed(relay_addr) => {
-                    let _ = relay_node::forward(socket, relay_addr, peer, buf.clone()).await;
+                    tracing::debug!(%peer, %relay_addr, seq = entry.seq, "broadcast: sending via relay");
+                    if let Err(e) = relay_node::forward(socket, relay_addr, peer, buf.clone()).await
+                    {
+                        tracing::warn!(%peer, %relay_addr, error = %e, "broadcast: relay forward failed");
+                    }
                 }
             }
         }
@@ -127,6 +140,7 @@ impl RoomSession {
     /// locally-posted entry gets.
     pub fn receive_bytes(&mut self, bytes: &[u8]) -> Result<(), SessionError> {
         let entry: Entry = ciborium::de::from_reader(bytes)?;
+        tracing::debug!(author = %entry.author, seq = entry.seq, "receive_bytes: decoded entry");
         let expected = self.log.next_seq_for(&entry.author);
         for ready in self.reorder.accept(expected, entry) {
             self.log.append(ready)?;

@@ -191,6 +191,7 @@ impl Session {
     /// Registers the room-message link resulting from a connect attempt
     /// done via `connect_to_peer` — the lock-holding half of that split.
     pub fn apply_room_link(&mut self, peer_id: PeerId, link: PeerLink) {
+        tracing::info!(%peer_id, ?link, "apply_room_link");
         self.room.set_link(peer_id, link);
     }
 
