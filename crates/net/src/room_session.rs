@@ -186,6 +186,68 @@ mod tests {
         assert_eq!(alice.entries().len(), 3);
     }
 
+    /// Three peers, not just two: Alice creates the room, Bob and Carol
+    /// join, then Alice posts one text message and it must reach both of
+    /// them — proving `broadcast` actually fans out to every known link,
+    /// not just the first.
+    #[tokio::test]
+    async fn broadcast_reaches_all_peers_in_a_three_way_room() {
+        let (alice_key, alice_id) = keypair();
+        let (bob_key, bob_id) = keypair();
+        let (carol_key, carol_id) = keypair();
+
+        let room = Room::new(alice_id);
+        let room_id = room.id;
+        let mut alice = RoomSession::new(room, alice_key);
+        let mut bob = RoomSession::new(Room::joining(room_id, alice_id), bob_key);
+        let mut carol = RoomSession::new(Room::joining(room_id, alice_id), carol_key);
+
+        let alice_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let bob_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let carol_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let alice_addr = alice_socket.local_addr().unwrap();
+        let bob_addr = bob_socket.local_addr().unwrap();
+        let carol_addr = carol_socket.local_addr().unwrap();
+
+        // Alice knows both; Bob and Carol only need to reach Alice for this
+        // test (their joins are delivered to her, not fanned out to each
+        // other — mesh membership propagation beyond the sender is a
+        // separate concern from broadcast fan-out, which is what's under
+        // test here).
+        alice.set_link(bob_id, PeerLink::Direct(bob_addr));
+        alice.set_link(carol_id, PeerLink::Direct(carol_addr));
+        bob.set_link(alice_id, PeerLink::Direct(alice_addr));
+        carol.set_link(alice_id, PeerLink::Direct(alice_addr));
+
+        let mut buf = vec![0u8; 2048];
+
+        let bob_join = bob.post(MessageContent::Join).unwrap();
+        bob.broadcast(&bob_socket, &bob_join).await.unwrap();
+        let (n, _) = alice_socket.recv_from(&mut buf).await.unwrap();
+        alice.receive_bytes(&buf[..n]).unwrap();
+
+        let carol_join = carol.post(MessageContent::Join).unwrap();
+        carol.broadcast(&carol_socket, &carol_join).await.unwrap();
+        let (n, _) = alice_socket.recv_from(&mut buf).await.unwrap();
+        alice.receive_bytes(&buf[..n]).unwrap();
+
+        assert!(alice.room().contains(&bob_id));
+        assert!(alice.room().contains(&carol_id));
+
+        let announcement = alice
+            .post(MessageContent::Text("bem-vindos".into()))
+            .unwrap();
+        alice.broadcast(&alice_socket, &announcement).await.unwrap();
+
+        let (n, _) = bob_socket.recv_from(&mut buf).await.unwrap();
+        bob.receive_bytes(&buf[..n]).unwrap();
+        let (n, _) = carol_socket.recv_from(&mut buf).await.unwrap();
+        carol.receive_bytes(&buf[..n]).unwrap();
+
+        assert_eq!(bob.entries().last().unwrap().author, alice_id);
+        assert_eq!(carol.entries().last().unwrap().author, alice_id);
+    }
+
     #[tokio::test]
     async fn broadcast_through_a_live_relay_reaches_the_other_peer() {
         let (alice_key, alice_id) = keypair();
