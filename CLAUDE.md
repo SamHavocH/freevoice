@@ -206,11 +206,22 @@ Nada fora de `crates/signal` pode saber qual implementação está ativa.
     entrada local passa. Dois testes ponta-a-ponta: Alice cria sala, Bob entra, os dois trocam texto
     de verdade sobre UDP em loopback e os logs convergem; e o mesmo fluxo através de um relay vivo.
 
-  **Ainda falta pro M3:** mesh de áudio pra até 8 peers com VAD (a parte de texto/estado de sala já
-  tá substancialmente ligada agora). Falta também: propagação de entrada pra >2 peers (hoje
-  `RoomSession` manda pra cada link individualmente, não testado com mais de 2), e detectar/lidar
-  com mensagens fora de ordem ou perdidas na entrega (hoje assume entrega confiável, que UDP não
-  garante).
+  - `net::audio_mesh::AudioMesh` — fan-out UDP direto de frames Opus marcados por remetente+seq pra
+    todo peer registrado (até `MAX_MEMBERS`). De propósito sem assinatura/`RoomLog` (áudio é
+    tempo-real e tolera perda; pagar Ed25519+log a cada frame de 20ms não compraria nada que
+    mensagem de texto precise). De propósito também sem relay — relayar áudio ao vivo custa
+    latência em cada frame, não uma vez só como texto relayado; um peer relayado tem chat mas não
+    áudio tempo-real no MVP. Testado com mesh de 3 peers de verdade (fan-out, não só par-a-par) e
+    frame de endereço não-registrado sendo descartado.
+  - `audio::mixer::mix` — soma (não faz média) frames PCM decodificados de vários peers, com clamp
+    saturado pra vários falantes altos ao mesmo tempo cortarem em vez de estourar em distorção.
+    Frame de tamanho errado é pulado, não pânico.
+
+  **Ainda falta pro M3:** nem `AudioMesh` nem `mixer` estão ligados ao pipeline de
+  captura/encode/decode/playback ainda — mesma ressalva do M2, fiação de I/O é trabalho de `app`.
+  Falta também: propagação de mensagem de texto pra >2 peers (hoje `RoomSession` manda pra cada
+  link individualmente, não testado com mais de 2), e lidar com mensagens fora de ordem/perdidas na
+  entrega (hoje assume entrega confiável, que UDP não garante).
 - **M4**: não iniciado.
 
 ## Notas de ambiente (Windows)
