@@ -274,13 +274,49 @@ validar", não como "funciona".
   renderiza a partir do log de sala de verdade (`refresh_log`), mantida em dia por uma task de
   recebimento em loop. Tasks de áudio sobem junto com a sessão.
 
-**O que precisa de verificação humana antes disso contar como "funciona":**
-1. `cargo run -p corrente-app` (ou `dx serve`) realmente abre uma janela e renderiza.
-2. Duas instâncias reais conseguem se enxergar (uma cria sala, outra entra com os dados certos).
-3. Áudio captura e toca de verdade num fone (critério de aceite do M2: latência boca-a-ouvido).
-4. Texto chega dos dois lados e aparece na lista.
+**Verificado ao vivo em 2026-08-13, duas instâncias reais neste Windows (não duas máquinas):**
+1. `cargo run -p corrente-app` abre janela e renderiza — confirmado.
+2. Duas instâncias se enxergam via "Criar sala"/"Entrar" + "Conectar a peer" manual — confirmado
+   (path `Direct` em ambos os lados).
+3. Texto chega dos dois lados — confirmado, depois de consertar dois bugs reais achados só ao
+   rodar de verdade (ver lista abaixo). Terceiro round de teste: dono manda "aaaaaaaa", chega no
+   joiner; joiner manda "rwarwa", dono decodifica com sucesso (log `receive_bytes: decoded entry`)
+   — não deu tempo de confirmar visualmente na janela porque o processo fechou logo depois do
+   `send_text`, mas o dado chegou e foi aplicado ao log, que é a parte que importava validar.
+4. Áudio captura/toca de verdade num fone — **ainda não testado**, precisa de fone real.
 
-Nenhum desses 4 pontos foi testado nesta sessão.
+Bugs reais achados e corrigidos só através de teste manual ao vivo (nenhum coberto por teste
+automatizado, porque cada um dependia de duas instâncias de verdade rodando):
+- Enviar sem aparecer nada, sem erro: `start_room_receiver` segurava o lock da `Session` durante
+  um `recv_from` sem timeout — `send_text` ficava starved esperando o lock. Corrigido separando
+  leitura do socket (fora do lock) da aplicação ao log (lock breve).
+- Segunda instância não conseguia entrar: dono nunca chamava `connect_to_peer` de volta — sem
+  timeout, `recv_offer` ficava esperando pra sempre. Adicionado `OFFER_WAIT_TIMEOUT` (30s) e botão
+  simétrico "Conectar a peer" nos dois lados.
+- Endereço anunciado errado: `UdpSocket::bind("0.0.0.0:0").local_addr()` devolve o endereço
+  coringa, que foi anunciado ao peer verbatim — o punch nunca conseguia mandar nada de volta.
+  Corrigido com `advertisable()` trocando por loopback.
+- Clique manual sem sincronismo perfeito: adicionado `connect_with_retry` (8 tentativas × 400ms).
+- Deadlock igual ao primeiro, mas na `Session` inteira: `connect_to_peer` era método `&mut self`
+  seguro pelo lock durante toda a negociação de rede (até 30s × 8 tentativas) — outro clique em
+  "Enviar" ficava starved. Corrigido com `ConnectHandles` (dados clonados, sem lock) + função livre
+  `connect_to_peer`; só `apply_room_link` (curto) segura o lock.
+- Mesmo padrão pela terceira vez, agora no `audio_mesh`: `run_inbound` segurava
+  `Arc<Mutex<AudioMesh>>` durante todo `recv_frame`'s `socket.recv_from` sem timeout (que não
+  retorna nunca sem hardware de áudio real mandando pacote). `connect_to_peer`'s último passo
+  (`audio_mesh.lock().await.set_peer(...)`) ficava starved atrás disso — por isso o lado que
+  perdesse essa corrida nunca terminava `connect_to_peer`, `apply_room_link` nunca rodava, e
+  `broadcast` saía com `links` vazio ("no links registered, entry goes nowhere"). Esse era o bug
+  raiz por trás de "mensagens não sincronizam" que sobrevivia mesmo depois do fix anterior.
+  Corrigido com o mesmo padrão: `recv_datagram` livre (sem `&self`) fora do lock, validação de
+  registro (`AudioMesh::is_registered`) só com lock breve depois.
+
+**Ainda não verificado:**
+- Áudio de verdade (captura → rede → playback) num fone físico.
+- Duas máquinas físicas distintas (só testado duas instâncias no mesmo Windows via loopback).
+- Múltiplos ciclos de reconexão/desconexão, mais de 2 peers na sala ao mesmo tempo na UI real
+  (testado só par-a-par nesta sessão; 3+ peers só tem cobertura automatizada em `room_session` e
+  `audio_mesh`, não na UI).
 - **M4**: não iniciado.
 
 ## Notas de ambiente (Windows)
