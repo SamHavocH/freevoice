@@ -146,29 +146,55 @@ fn start_room_receiver(session: Arc<Mutex<Session>>, view: Signal<Vec<String>>) 
     });
 }
 
-/// Connects to `peer_id` and, on success, registers it as a link. Both
-/// sides of a pair must call this (or `join`'s equivalent) at roughly the
-/// same time for the underlying hole punch to succeed — see
-/// `connection::establish_direct`'s docs. There's no signaling-driven
-/// auto-connect yet (that needs the shared message-router infrastructure
-/// noted in CLAUDE.md), so this is deliberately a manual, symmetric action
-/// on both ends: the "Conectar a peer" button below exists for exactly this.
+/// Manual clicks on two different windows are never perfectly
+/// synchronized, and a single hole-punch attempt only gets a ~500ms window
+/// (see `connection::HOLE_PUNCH_TIMEOUT`) to land — a real live test
+/// confirmed exactly this failure mode: the room-creator side connected on
+/// the first try, but the joining side's identical call missed by a
+/// timing margin and failed clean. Retrying several short attempts a beat
+/// apart is a much cheaper fix than requiring exact synchronization, and
+/// each retry sends a fresh offer, so it also tolerates the other side
+/// clicking Conectar late.
+const CONNECT_RETRY_ATTEMPTS: u32 = 8;
+const CONNECT_RETRY_GAP: Duration = Duration::from_millis(400);
+
+async fn connect_with_retry(
+    session: &Arc<Mutex<Session>>,
+    peer_id: PeerId,
+) -> anyhow::Result<corrente_net::path::ConnectionPath> {
+    let mut last_err = None;
+    for attempt in 1..=CONNECT_RETRY_ATTEMPTS {
+        tracing::info!(%peer_id, attempt, "attempting connect_to_peer");
+        let result = {
+            let mut s = session.lock().await;
+            s.connect_to_peer(peer_id, Duration::from_millis(50), None)
+                .await
+        };
+        match result {
+            Ok(path) => {
+                tracing::info!(%peer_id, attempt, ?path, "connected to peer");
+                return Ok(path);
+            }
+            Err(e) => {
+                tracing::warn!(%peer_id, attempt, error = %format!("{e:#}"), "connect_to_peer attempt failed");
+                last_err = Some(e);
+                tokio::time::sleep(CONNECT_RETRY_GAP).await;
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no connect attempts were made")))
+}
+
+/// Connects to `peer_id` and, on success, registers it as a link — see
+/// `connect_with_retry`'s doc comment for why this retries. There's no
+/// signaling-driven auto-connect yet (that needs the shared message-router
+/// infrastructure noted in CLAUDE.md), so this is deliberately a manual,
+/// symmetric action on both ends: the "Conectar a peer" button below
+/// exists for exactly this.
 async fn connect_peer(session: &Arc<Mutex<Session>>, peer_id: PeerId, mut status: Signal<String>) {
-    tracing::info!(%peer_id, "attempting connect_to_peer");
-    let result = {
-        let mut s = session.lock().await;
-        s.connect_to_peer(peer_id, Duration::from_millis(50), None)
-            .await
-    };
-    match result {
-        Ok(path) => {
-            tracing::info!(%peer_id, ?path, "connected to peer");
-            status.set(format!("conectado a {peer_id}: {path:?}"));
-        }
-        Err(e) => {
-            tracing::error!(%peer_id, error = %format!("{e:#}"), "connect_to_peer failed");
-            status.set(format!("falha ao conectar a {peer_id}: {e:#}"));
-        }
+    match connect_with_retry(session, peer_id).await {
+        Ok(path) => status.set(format!("conectado a {peer_id}: {path:?}")),
+        Err(e) => status.set(format!("falha ao conectar a {peer_id}: {e:#}")),
     }
 }
 
@@ -305,10 +331,8 @@ fn App() -> Element {
                     status.set(format!(
                         "entrando… seu id (cole no \"Conectar a peer\" do dono): {self_id}"
                     ));
-                    if let Err(e) = s
-                        .connect_to_peer(owner_id, Duration::from_millis(50), None)
-                        .await
-                    {
+                    let s = Arc::new(Mutex::new(s));
+                    if let Err(e) = connect_with_retry(&s, owner_id).await {
                         tracing::error!(error = %format!("{e:#}"), "connect_to_peer(owner) failed");
                         status.set(format!("failed to connect to owner: {e:#}"));
                         busy.set(false);
@@ -316,7 +340,6 @@ fn App() -> Element {
                     }
                     tracing::info!(%self_id, "connected to owner");
                     status.set(format!("entrou na sala. self: {self_id}"));
-                    let s = Arc::new(Mutex::new(s));
                     session.set(Some(s.clone()));
                     start_audio(s.clone());
                     start_room_receiver(s.clone(), messages);
