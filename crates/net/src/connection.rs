@@ -96,15 +96,28 @@ pub async fn measure_rtt(
     }
 }
 
+/// The outcome of a successful connection attempt: which kind of path, and
+/// (for a direct path) the actual address that ended up working — callers
+/// need this to register the connection with `room_session::RoomSession` or
+/// `audio_mesh::AudioMesh`, neither of which can infer it from `path` alone.
+/// `None` for a relayed path: the caller already knows the relay's address
+/// (it's what they passed in), and `RoomSession`/`AudioMesh` want the
+/// *relay's* address for `PeerLink::Relayed`, not the peer's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Established {
+    pub path: ConnectionPath,
+    pub peer_addr: Option<SocketAddr>,
+}
+
 /// Attempts a direct connection to `peer_id`: both sides exchange their
 /// candidate address over `signaling`, then synchronize a hole punch using
 /// `assumed_rtt` (a caller-supplied RTT estimate to the signaling peer —
 /// production callers measure this; see `holepunch::dial_delay`'s docs for
 /// why it drives the dial timing).
 ///
-/// Returns the path used on success, or the underlying `TransportError` on
-/// failure (the caller decides whether to fall back to a relay — see
-/// [`establish`]).
+/// Returns the path and negotiated address on success, or the underlying
+/// `TransportError` on failure (the caller decides whether to fall back to
+/// a relay — see [`establish`]).
 pub async fn establish_direct(
     signaling: &impl Signaling,
     socket: &UdpSocket,
@@ -112,7 +125,7 @@ pub async fn establish_direct(
     local_candidate: SocketAddr,
     assumed_rtt: Duration,
     nonce: u64,
-) -> Result<ConnectionPath, TransportError> {
+) -> Result<Established, TransportError> {
     send(
         signaling,
         peer_id,
@@ -139,7 +152,10 @@ pub async fn establish_direct(
         ConnectionPath::Direct
     };
     log_path_used(peer_id, path);
-    Ok(path)
+    Ok(Established {
+        path,
+        peer_addr: Some(peer_addr),
+    })
 }
 
 /// Parameters for [`establish`], grouped to keep the function's argument
@@ -169,7 +185,7 @@ pub async fn establish(
     signaling: &impl Signaling,
     socket: &UdpSocket,
     params: EstablishParams,
-) -> Result<ConnectionPath, ConnectError> {
+) -> Result<Established, ConnectError> {
     match establish_direct(
         signaling,
         socket,
@@ -180,14 +196,17 @@ pub async fn establish(
     )
     .await
     {
-        Ok(path) => Ok(path),
+        Ok(established) => Ok(established),
         Err(direct_err) => {
             let Some(relay_addr) = params.relay_addr else {
                 return Err(ConnectError::NoRelayAvailable(direct_err));
             };
             relay_node::register(socket, relay_addr, params.self_id).await?;
             log_path_used(params.peer_id, ConnectionPath::Relayed);
-            Ok(ConnectionPath::Relayed)
+            Ok(Established {
+                path: ConnectionPath::Relayed,
+                peer_addr: None,
+            })
         }
     }
 }
@@ -203,7 +222,7 @@ pub async fn establish_with_upgrade(
     signaling: &impl Signaling,
     socket: &UdpSocket,
     params: EstablishParams,
-) -> Result<ConnectionPath, ConnectError> {
+) -> Result<Established, ConnectError> {
     let mut coordinator = crate::upgrade::UpgradeCoordinator::new();
 
     if let Some(relay_addr) = params.relay_addr {
@@ -223,10 +242,12 @@ pub async fn establish_with_upgrade(
     .await;
 
     match direct_result {
-        Ok(path) => {
-            coordinator.handle(crate::upgrade::UpgradeEvent::DirectSucceeded(path));
-            log_path_used(params.peer_id, path);
-            Ok(path)
+        Ok(established) => {
+            coordinator.handle(crate::upgrade::UpgradeEvent::DirectSucceeded(
+                established.path,
+            ));
+            log_path_used(params.peer_id, established.path);
+            Ok(established)
         }
         Err(direct_err) => {
             // Relay was already registered up front (if offered at all), so
@@ -235,7 +256,10 @@ pub async fn establish_with_upgrade(
             // action to take is simply "stay on relay if we have one".
             coordinator.handle(crate::upgrade::UpgradeEvent::DirectFailed);
             if params.relay_addr.is_some() {
-                Ok(ConnectionPath::Relayed)
+                Ok(Established {
+                    path: ConnectionPath::Relayed,
+                    peer_addr: None,
+                })
             } else {
                 Err(ConnectError::NoRelayAvailable(direct_err))
             }
@@ -351,8 +375,8 @@ mod tests {
             establish_direct(&bob_signal, &bob_socket, alice_id, bob_addr, rtt, 1),
         );
 
-        assert_eq!(res_a.unwrap(), ConnectionPath::Direct);
-        assert_eq!(res_b.unwrap(), ConnectionPath::Direct);
+        assert_eq!(res_a.unwrap().path, ConnectionPath::Direct);
+        assert_eq!(res_b.unwrap().path, ConnectionPath::Direct);
     }
 
     /// End-to-end relay fallback: Alice offers a bogus candidate address so
@@ -415,8 +439,8 @@ mod tests {
             ),
         );
 
-        assert_eq!(res_a.unwrap(), ConnectionPath::Relayed);
-        assert_eq!(res_b.unwrap(), ConnectionPath::Relayed);
+        assert_eq!(res_a.unwrap().path, ConnectionPath::Relayed);
+        assert_eq!(res_b.unwrap().path, ConnectionPath::Relayed);
 
         relay_node::forward(&alice_socket, relay_addr, bob_id, b"via relay".to_vec())
             .await
@@ -514,8 +538,8 @@ mod tests {
             ),
         );
 
-        assert_eq!(res_a.unwrap(), ConnectionPath::Direct);
-        assert_eq!(res_b.unwrap(), ConnectionPath::Direct);
+        assert_eq!(res_a.unwrap().path, ConnectionPath::Direct);
+        assert_eq!(res_b.unwrap().path, ConnectionPath::Direct);
     }
 
     /// When direct fails, `establish_with_upgrade` must have already
@@ -575,8 +599,8 @@ mod tests {
             ),
         );
 
-        assert_eq!(res_a.unwrap(), ConnectionPath::Relayed);
-        assert_eq!(res_b.unwrap(), ConnectionPath::Relayed);
+        assert_eq!(res_a.unwrap().path, ConnectionPath::Relayed);
+        assert_eq!(res_b.unwrap().path, ConnectionPath::Relayed);
     }
 
     /// End-to-end relay allocation: a `Public`/`Unmetered` peer runs
