@@ -73,6 +73,9 @@ pub struct Session {
     /// that distinction matters.
     room_socket: Arc<UdpSocket>,
     audio_socket: Arc<UdpSocket>,
+    /// `Some` only for the room's owner — only they can sign a valid
+    /// invitation (see `corrente_core::invite::create`'s trust contract).
+    invite_link: Option<String>,
 }
 
 impl Session {
@@ -102,6 +105,10 @@ impl Session {
         room: Room,
     ) -> Result<Self> {
         let self_id = PeerId(self_key.verifying_key());
+        let invite_link = (room.owner == self_id)
+            .then(|| corrente_core::invite::create(&self_key, room.id, signaling_server).encode_link())
+            .transpose()
+            .context("encode invite link")?;
         let signaling = LocalSignaling::connect(signaling_server, self_id)
             .await
             .map_err(|e| anyhow::anyhow!("signaling connect failed: {e}"))?;
@@ -120,6 +127,7 @@ impl Session {
             audio_mesh,
             room_socket: Arc::new(room_socket),
             audio_socket: Arc::new(audio_socket),
+            invite_link,
         })
     }
 
@@ -129,6 +137,12 @@ impl Session {
 
     pub fn room(&self) -> &Room {
         self.room.room()
+    }
+
+    /// The invite link for this room, if we're the owner (only the owner
+    /// can sign one — see `invite_link`'s field doc).
+    pub fn invite_link(&self) -> Option<&str> {
+        self.invite_link.as_deref()
     }
 
     pub fn entries(&self) -> &[Entry] {

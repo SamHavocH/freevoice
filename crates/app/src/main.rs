@@ -7,15 +7,16 @@
 //! hardware, with a second real instance to talk to, to verify.
 //!
 //! The room owner's instance starts its own `LocalSignalingServer`
-//! (dev-only — see `corrente_signal`) and shows the address plus their own
-//! peer id once connected. A second instance joins by typing that
-//! signaling address, the room id, and the owner's peer id into the "Entrar
-//! em sala" form — there's no invite-link decode UI yet (see
-//! `corrente_core::invite`), so this is deliberately raw/manual for now.
+//! (dev-only — see `corrente_signal`) and shows an invite link (see
+//! `corrente_core::invite`) once connected. A second instance joins by
+//! pasting that link, or by typing the signaling address/room id/owner id
+//! by hand — the manual form still exists as a fallback for whenever the
+//! link can't be copy-pasted (e.g. read aloud over voice chat).
 
 mod audio_session;
 mod session;
 
+use corrente_core::invite::Invitation;
 use corrente_core::room::RoomId;
 use corrente_core::PeerId;
 use dioxus::prelude::*;
@@ -205,6 +206,59 @@ async fn connect_peer(session: &Arc<Mutex<Session>>, peer_id: PeerId, mut status
     }
 }
 
+/// Shared by the manual-fields form and the invite-link form — both just
+/// need to arrive at a `(signaling_addr, room_id, owner_id)` triple, then
+/// join and connect identically.
+#[allow(clippy::too_many_arguments)]
+async fn attempt_join(
+    signaling_addr: SocketAddr,
+    room_id: RoomId,
+    owner_id: PeerId,
+    mut session: Signal<Option<Arc<Mutex<Session>>>>,
+    messages: Signal<Vec<String>>,
+    mut status: Signal<String>,
+    input_device: Option<String>,
+    output_device: Option<String>,
+) {
+    tracing::info!(%signaling_addr, %room_id, %owner_id, "attempting join_room");
+    match Session::join_room(signaling_addr, room_id, owner_id).await {
+        Ok(mut s) => {
+            let self_id = s.self_id();
+            tracing::info!(%self_id, "join_room connected to signaling; posting Join");
+            if let Err(e) = s.join().await {
+                tracing::error!(error = %format!("{e:#}"), "post Join failed");
+                status.set(format!("failed to post Join: {e:#}"));
+                return;
+            }
+            tracing::info!(%self_id, "Join posted; connecting to owner");
+            // Both sides must call connect_to_peer independently for the
+            // hole punch to work (see connect_peer's doc comment) — show
+            // this peer's id *now*, before the up-to-30s wait, so the user
+            // has time to paste it into the owner's "Conectar a peer"
+            // field while this is still waiting.
+            status.set(format!(
+                "entrando… seu id (cole no \"Conectar a peer\" do dono): {self_id}"
+            ));
+            let s = Arc::new(Mutex::new(s));
+            if let Err(e) = connect_with_retry(&s, owner_id).await {
+                tracing::error!(error = %format!("{e:#}"), "connect_to_peer(owner) failed");
+                status.set(format!("failed to connect to owner: {e:#}"));
+                return;
+            }
+            tracing::info!(%self_id, "connected to owner");
+            status.set(format!("entrou na sala. self: {self_id}"));
+            session.set(Some(s.clone()));
+            start_audio(s.clone(), input_device, output_device);
+            start_room_receiver(s.clone(), messages);
+            refresh_log(&s, messages).await;
+        }
+        Err(e) => {
+            tracing::error!(error = %format!("{e:#}"), "join_room failed");
+            status.set(format!("failed to join room: {e:#}"));
+        }
+    }
+}
+
 fn parse_peer_id(hex: &str) -> Option<PeerId> {
     let bytes: [u8; 32] = hex_to_bytes32(hex)?;
     VerifyingKey::from_bytes(&bytes).ok().map(PeerId)
@@ -241,6 +295,7 @@ fn App() -> Element {
     let mut join_signaling = use_signal(String::new);
     let mut join_room_id = use_signal(String::new);
     let mut join_owner_id = use_signal(String::new);
+    let mut join_link = use_signal(String::new);
     let mut connect_peer_id = use_signal(String::new);
 
     // Empty string means "system default" — resolved to `None` at
@@ -275,9 +330,10 @@ fn App() -> Element {
                 Ok(s) => {
                     let self_id = s.self_id();
                     let room_id = s.room().id;
+                    let link = s.invite_link().unwrap_or("<falha ao gerar link>").to_string();
                     tracing::info!(%self_id, %room_id, "room created");
                     status.set(format!(
-                        "sala criada.\nsignaling: {}\nself (owner): {self_id}\nroom: {room_id}",
+                        "sala criada.\nlink de convite: {link}\nsignaling: {}\nself (owner): {self_id}\nroom: {room_id}",
                         server.local_addr
                     ));
                     let s = Arc::new(Mutex::new(s));
@@ -334,51 +390,60 @@ fn App() -> Element {
                 busy.set(false);
                 return;
             };
-            tracing::info!(%signaling_addr, %room_id, %owner_id, "attempting join_room");
-            match Session::join_room(signaling_addr, room_id, owner_id).await {
-                Ok(mut s) => {
-                    let self_id = s.self_id();
-                    tracing::info!(%self_id, "join_room connected to signaling; posting Join");
-                    if let Err(e) = s.join().await {
-                        tracing::error!(error = %format!("{e:#}"), "post Join failed");
-                        status.set(format!("failed to post Join: {e:#}"));
-                        busy.set(false);
-                        return;
-                    }
-                    tracing::info!(%self_id, "Join posted; connecting to owner");
-                    // Both sides must call connect_to_peer independently for
-                    // the hole punch to work (see connect_peer's doc comment)
-                    // — show this peer's id *now*, before the up-to-30s wait,
-                    // so the user has time to paste it into the owner's
-                    // "Conectar a peer" field while this is still waiting.
-                    status.set(format!(
-                        "entrando… seu id (cole no \"Conectar a peer\" do dono): {self_id}"
-                    ));
-                    let s = Arc::new(Mutex::new(s));
-                    if let Err(e) = connect_with_retry(&s, owner_id).await {
-                        tracing::error!(error = %format!("{e:#}"), "connect_to_peer(owner) failed");
-                        status.set(format!("failed to connect to owner: {e:#}"));
-                        busy.set(false);
-                        return;
-                    }
-                    tracing::info!(%self_id, "connected to owner");
-                    status.set(format!("entrou na sala. self: {self_id}"));
-                    session.set(Some(s.clone()));
-                    let input = selected_input.read().clone();
-                    let output = selected_output.read().clone();
-                    start_audio(
-                        s.clone(),
-                        (!input.is_empty()).then_some(input),
-                        (!output.is_empty()).then_some(output),
-                    );
-                    start_room_receiver(s.clone(), messages);
-                    refresh_log(&s, messages).await;
-                }
+            let input = selected_input.read().clone();
+            let output = selected_output.read().clone();
+            attempt_join(
+                signaling_addr,
+                room_id,
+                owner_id,
+                session,
+                messages,
+                status,
+                (!input.is_empty()).then_some(input),
+                (!output.is_empty()).then_some(output),
+            )
+            .await;
+            busy.set(false);
+        });
+    };
+
+    let do_join_link = move |_| {
+        if *busy.read() {
+            tracing::warn!("Entrar via link clicked while already busy, ignoring");
+            return;
+        }
+        busy.set(true);
+        let link_str = join_link.read().clone();
+        tracing::info!(link = %link_str, "Entrar via link clicked");
+        spawn(async move {
+            let invitation = match Invitation::decode_link(link_str.trim()) {
+                Ok(inv) => inv,
                 Err(e) => {
-                    tracing::error!(error = %format!("{e:#}"), "join_room failed");
-                    status.set(format!("failed to join room: {e:#}"));
+                    tracing::warn!(error = %e, "invalid invite link");
+                    status.set(format!("link de convite inválido: {e}"));
+                    busy.set(false);
+                    return;
                 }
+            };
+            if let Err(e) = invitation.verify() {
+                tracing::warn!(error = %e, "invite link failed signature check");
+                status.set(format!("link de convite não verifica: {e}"));
+                busy.set(false);
+                return;
             }
+            let input = selected_input.read().clone();
+            let output = selected_output.read().clone();
+            attempt_join(
+                invitation.signaling,
+                invitation.room,
+                invitation.owner,
+                session,
+                messages,
+                status,
+                (!input.is_empty()).then_some(input),
+                (!output.is_empty()).then_some(output),
+            )
+            .await;
             busy.set(false);
         });
     };
@@ -422,7 +487,16 @@ fn App() -> Element {
                     button { disabled: "{busy}", onclick: create_room, "Criar sala" }
                 }
                 div {
-                    h3 { "Entrar em sala existente" }
+                    h3 { "Entrar via link de convite" }
+                    input {
+                        placeholder: "cole o link de convite aqui",
+                        value: "{join_link}",
+                        oninput: move |evt| join_link.set(evt.value()),
+                    }
+                    button { disabled: "{busy}", onclick: do_join_link, "Entrar" }
+                }
+                div {
+                    h3 { "Entrar em sala existente (manual)" }
                     input {
                         placeholder: "endereço de signaling (ip:porta)",
                         value: "{join_signaling}",

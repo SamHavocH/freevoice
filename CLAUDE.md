@@ -321,6 +321,13 @@ automatizado, porque cada um dependia de duas instâncias de verdade rodando):
   Corrigido com o mesmo padrão: `recv_datagram` livre (sem `&self`) fora do lock, validação de
   registro (`AudioMesh::is_registered`) só com lock breve depois.
 
+- `core::invite` ligado na UI (`main.rs`) — dono ganha link de convite (`Session::invite_link`,
+  `Invitation` agora carrega também o endereço de signaling, não só room+owner) mostrado no status
+  ao criar sala; segundo lado tem campo "Entrar via link de convite" além do formulário manual.
+  Testado ao vivo em 2026-08-13: link colado conectou a sala com sucesso. **Regressão encontrada no
+  mesmo teste:** áudio que funcionava antes (ver acima) parou de tocar depois dessa mudança — ainda
+  não investigado, adiado a pedido do usuário.
+
 **Ainda não verificado:**
 - Duas máquinas físicas distintas (só testado duas instâncias no mesmo Windows via loopback).
 - Múltiplos ciclos de reconexão/desconexão, mais de 2 peers na sala ao mesmo tempo na UI real
