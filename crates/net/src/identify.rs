@@ -2,7 +2,7 @@
 //! No external STUN server: each peer tells the other what address it was
 //! observed from, over whatever signaling/relay channel is already open.
 
-use corrente_core::PeerId;
+use freevoice_core::PeerId;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 

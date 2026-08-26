@@ -5,7 +5,7 @@
 //! unclassified/private peers.
 
 use crate::reachability::Reachability;
-use corrente_core::PeerId;
+use freevoice_core::PeerId;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 use thiserror::Error;

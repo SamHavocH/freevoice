@@ -1,10 +1,10 @@
 //! The `Signaling` trait: a generic, opaque-payload delivery channel between
-//! peers, identified by `PeerId`. Callers (in `corrente-net`) layer their own
+//! peers, identified by `PeerId`. Callers (in `freevoice-net`) layer their own
 //! protocol messages on top by serializing into `payload`. Nothing outside
 //! this crate is allowed to know which implementation is in use.
 
 use async_trait::async_trait;
-use corrente_core::PeerId;
+use freevoice_core::PeerId;
 use thiserror::Error;
 
 #[derive(Debug, Error)]

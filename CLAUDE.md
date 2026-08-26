@@ -1,4 +1,4 @@
-# corrente — CLAUDE.md
+# freevoice — CLAUDE.md
 
 Chat em grupo com voz, peer-to-peer, sem backend próprio. Mídia trafega direto entre máquinas.
 Objetivo de longo prazo: rodar sobre a rede Freenet (contratos WASM). O MVP não depende dela.
@@ -33,7 +33,7 @@ alguma se mostrar inviável; parar e explicar o bloqueio concreto.
 ## Layout do workspace
 
 ```
-corrente/
+freevoice/
 ├── Cargo.toml            # workspace
 ├── LICENSE                # LGPL-3.0
 ├── NOTICE                 # atribuições de código de terceiros
@@ -250,7 +250,7 @@ Nada fora de `crates/signal` pode saber qual implementação está ativa.
 
 ## `crates/app` — estado da fiação (⚠️ não verificado além de compilar)
 
-Escrito em 2026-08-13. Compila limpo (`cargo build -p corrente-app`, `cargo clippy` limpo), mas
+Escrito em 2026-08-13. Compila limpo (`cargo build -p freevoice-app`, `cargo clippy` limpo), mas
 **eu não consigo rodar a UI nem testar hardware neste ambiente** — nenhuma linha abaixo foi
 confirmada funcionando de verdade. Trate como "fiação plausível que precisa de um humano pra
 validar", não como "funciona".
@@ -261,7 +261,7 @@ validar", não como "funciona".
   `connect_to_peer` negocia via `connection::establish_with_upgrade` (path de mensagens, pode
   relayar) e `connection::establish_direct` (path de áudio, só direto — ver `audio_mesh`), registra
   os links resultantes.
-- `audio_session.rs` — ponte entre o `cpal` de `corrente_audio` (roda na própria thread de callback
+- `audio_session.rs` — ponte entre o `cpal` de `freevoice_audio` (roda na própria thread de callback
   do SO, não pode atravessar fronteira async) e tasks tokio: `spawn_capture_bridge`/`spawn_playback`
   fazem a ponte de canal; `run_outbound` puxa frame capturado → AEC → VAD → Opus → manda pro mesh;
   `run_inbound` decodifica cada frame de cada peer com seu próprio `InboundPipeline` (estado do
@@ -278,7 +278,7 @@ validar", não como "funciona".
   recebimento em loop. Tasks de áudio sobem junto com a sessão.
 
 **Verificado ao vivo em 2026-08-13, duas instâncias reais neste Windows (não duas máquinas):**
-1. `cargo run -p corrente-app` abre janela e renderiza — confirmado.
+1. `cargo run -p freevoice-app` abre janela e renderiza — confirmado.
 2. Duas instâncias se enxergam via "Criar sala"/"Entrar" + "Conectar a peer" manual — confirmado
    (path `Direct` em ambos os lados).
 3. Texto chega dos dois lados — confirmado, depois de consertar dois bugs reais achados só ao
@@ -291,7 +291,7 @@ validar", não como "funciona".
    Critério de aceite do M2 (conversa audível) atendido.
 5. Seletor de dispositivo de entrada/saída — adicionado depois do teste de áudio, com fallback pro
    dispositivo padrão do sistema quando nada é escolhido ou quando o nome salvo não existe mais
-   (`corrente_audio::capture::find_input_device` / `playback::find_output_device`). Testado ao vivo
+   (`freevoice_audio::capture::find_input_device` / `playback::find_output_device`). Testado ao vivo
    nas duas instâncias: dropdowns listam dispositivos reais, seleção explícita continua tocando
    áudio.
 

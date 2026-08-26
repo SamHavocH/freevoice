@@ -8,8 +8,8 @@ use crate::path::{log_path_used, ConnectionPath};
 use crate::relay_node;
 use crate::transport::{hole_punch, TransportError};
 use crate::wire::SignalMessage;
-use corrente_core::PeerId;
-use corrente_signal::{SignalError, Signaling};
+use freevoice_core::PeerId;
+use freevoice_signal::{SignalError, Signaling};
 use std::io;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -348,8 +348,8 @@ pub async fn serve_relay_requests(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use corrente_signal::{LocalSignaling, LocalSignalingServer};
     use ed25519_dalek::SigningKey;
+    use freevoice_signal::{LocalSignaling, LocalSignalingServer};
     use rand::rngs::OsRng;
 
     fn peer() -> PeerId {

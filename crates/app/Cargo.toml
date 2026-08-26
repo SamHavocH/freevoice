@@ -1,18 +1,18 @@
 [package]
-name = "corrente-app"
+name = "freevoice-app"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "corrente"
+name = "freevoice"
 path = "src/main.rs"
 
 [dependencies]
-corrente-core.workspace = true
-corrente-net.workspace = true
-corrente-signal = { workspace = true, features = ["dev-signaling"] }
-corrente-audio.workspace = true
+freevoice-core.workspace = true
+freevoice-net.workspace = true
+freevoice-signal = { workspace = true, features = ["dev-signaling"] }
+freevoice-audio.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
 tracing.workspace = true

@@ -10,8 +10,8 @@
 //! exactly the real-world property that makes symmetric-to-symmetric direct
 //! connections impossible and full-cone-to-full-cone connections trivial.
 
-use corrente_net::holepunch::dial_delay;
-use corrente_net::transport::{hole_punch, Datagram, TransportError};
+use freevoice_net::holepunch::dial_delay;
+use freevoice_net::transport::{hole_punch, Datagram, TransportError};
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;

@@ -1,9 +1,9 @@
-//! Wire messages exchanged over the signaling channel (see `corrente-signal`)
+//! Wire messages exchanged over the signaling channel (see `freevoice-signal`)
 //! to set up a connection: reflexive-address observations, dial-back probes,
 //! hole-punch coordination, and relay allocation.
 
 use crate::reachability::ProbeOutcome;
-use corrente_core::PeerId;
+use freevoice_core::PeerId;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::time::Duration;

@@ -794,82 +794,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "corrente-app"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "corrente-audio",
- "corrente-core",
- "corrente-net",
- "corrente-signal",
- "cpal",
- "dioxus",
- "ed25519-dalek",
- "rand 0.8.7",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "corrente-audio"
-version = "0.1.0"
-dependencies = [
- "audiopus",
- "corrente-core",
- "cpal",
- "thiserror 2.0.20",
- "tracing",
-]
-
-[[package]]
-name = "corrente-core"
-version = "0.1.0"
-dependencies = [
- "aes-gcm",
- "base64",
- "ciborium",
- "ed25519-dalek",
- "rand 0.8.7",
- "serde",
- "thiserror 2.0.20",
- "x25519-dalek",
-]
-
-[[package]]
-name = "corrente-net"
-version = "0.1.0"
-dependencies = [
- "ciborium",
- "corrente-core",
- "corrente-signal",
- "ed25519-dalek",
- "rand 0.8.7",
- "serde",
- "thiserror 2.0.20",
- "tokio",
- "tracing",
- "webrtc",
-]
-
-[[package]]
-name = "corrente-signal"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "ciborium",
- "corrente-core",
- "ed25519-dalek",
- "futures-util",
- "rand 0.8.7",
- "serde",
- "thiserror 2.0.20",
- "tokio",
- "tokio-tungstenite",
- "tracing",
-]
-
-[[package]]
 name = "cpal"
 version = "0.15.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1915,6 +1839,82 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "freevoice-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cpal",
+ "dioxus",
+ "ed25519-dalek",
+ "freevoice-audio",
+ "freevoice-core",
+ "freevoice-net",
+ "freevoice-signal",
+ "rand 0.8.7",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "freevoice-audio"
+version = "0.1.0"
+dependencies = [
+ "audiopus",
+ "cpal",
+ "freevoice-core",
+ "thiserror 2.0.20",
+ "tracing",
+]
+
+[[package]]
+name = "freevoice-core"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "base64",
+ "ciborium",
+ "ed25519-dalek",
+ "rand 0.8.7",
+ "serde",
+ "thiserror 2.0.20",
+ "x25519-dalek",
+]
+
+[[package]]
+name = "freevoice-net"
+version = "0.1.0"
+dependencies = [
+ "ciborium",
+ "ed25519-dalek",
+ "freevoice-core",
+ "freevoice-signal",
+ "rand 0.8.7",
+ "serde",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "webrtc",
+]
+
+[[package]]
+name = "freevoice-signal"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "ciborium",
+ "ed25519-dalek",
+ "freevoice-core",
+ "futures-util",
+ "rand 0.8.7",
+ "serde",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
 ]
 
 [[package]]

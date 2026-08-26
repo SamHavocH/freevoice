@@ -1,6 +1,6 @@
 //! Which route a connection ended up using, logged as a structured metric.
 
-use corrente_core::PeerId;
+use freevoice_core::PeerId;
 use std::fmt;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

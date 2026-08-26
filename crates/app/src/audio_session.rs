@@ -1,4 +1,4 @@
-//! Bridges `corrente_audio`'s device I/O (real cpal streams, driven from
+//! Bridges `freevoice_audio`'s device I/O (real cpal streams, driven from
 //! their own OS callback thread — see `capture.rs`/`playback.rs`) to the
 //! async mesh send/receive loops.
 //!
@@ -9,18 +9,18 @@
 //! peer's frame as soon as it lands, one at a time. That's correct for a
 //! single active speaker, but true multi-speaker mixing needs frames from
 //! every currently-active sender collected within the same ~20ms window
-//! before calling `corrente_audio::mixer::mix` — a proper jitter buffer /
+//! before calling `freevoice_audio::mixer::mix` — a proper jitter buffer /
 //! output scheduler, which isn't built yet. With one frame,
 //! `mixer::mix` is a documented no-op pass-through (see its own tests), so
 //! this degrades to "whoever's packet arrives first this tick is heard,"
 //! not silence or corruption — but it is not real mixing.
 
 use anyhow::Result;
-use corrente_audio::aec::NoopEchoCanceller;
-use corrente_audio::codec::FRAME_SIZE_SAMPLES;
-use corrente_audio::pipeline::{InboundPipeline, OutboundPipeline};
-use corrente_core::PeerId;
-use corrente_net::audio_mesh::{recv_datagram, AudioMesh};
+use freevoice_audio::aec::NoopEchoCanceller;
+use freevoice_audio::codec::FRAME_SIZE_SAMPLES;
+use freevoice_audio::pipeline::{InboundPipeline, OutboundPipeline};
+use freevoice_core::PeerId;
+use freevoice_net::audio_mesh::{recv_datagram, AudioMesh};
 use std::collections::HashMap;
 use std::sync::mpsc as std_mpsc;
 use std::sync::Arc;
@@ -36,7 +36,7 @@ pub fn spawn_capture_bridge(
     device_name: Option<&str>,
 ) -> Result<(cpal::Stream, tokio_mpsc::UnboundedReceiver<Vec<i16>>)> {
     let (std_tx, std_rx) = std_mpsc::channel();
-    let stream = corrente_audio::capture::start_capture(std_tx, device_name)?;
+    let stream = freevoice_audio::capture::start_capture(std_tx, device_name)?;
     let (tokio_tx, tokio_rx) = tokio_mpsc::unbounded_channel();
     std::thread::spawn(move || {
         while let Ok(frame) = std_rx.recv() {
@@ -55,7 +55,7 @@ pub fn spawn_playback(
     device_name: Option<&str>,
 ) -> Result<(cpal::Stream, std_mpsc::Sender<Vec<i16>>)> {
     let (tx, rx) = std_mpsc::channel();
-    let stream = corrente_audio::playback::start_playback(rx, device_name)?;
+    let stream = freevoice_audio::playback::start_playback(rx, device_name)?;
     Ok((stream, tx))
 }
 
@@ -106,7 +106,7 @@ pub async fn run_inbound(
             std::collections::hash_map::Entry::Vacant(v) => v.insert(InboundPipeline::new()?),
         };
         let pcm = decoder.process(Some(&packet))?;
-        let mixed = corrente_audio::mixer::mix(&[pcm]);
+        let mixed = freevoice_audio::mixer::mix(&[pcm]);
         let _ = playback_tx.send(mixed);
     }
 }

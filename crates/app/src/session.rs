@@ -9,20 +9,20 @@
 //! hardware — needs a human to actually run the app to verify. See
 //! CLAUDE.md's M2/M3 status.
 //!
-//! `LocalSignaling` (dev-only, see `corrente_signal`) is the only signaling
+//! `LocalSignaling` (dev-only, see `freevoice_signal`) is the only signaling
 //! implementation that exists before M4, so that's what this uses.
 
 use anyhow::{Context, Result};
-use corrente_core::log::Entry;
-use corrente_core::message::MessageContent;
-use corrente_core::room::{Room, RoomId};
-use corrente_core::PeerId;
-use corrente_net::audio_mesh::AudioMesh;
-use corrente_net::connection::{self, EstablishParams};
-use corrente_net::path::ConnectionPath;
-use corrente_net::room_session::{PeerLink, RoomSession};
-use corrente_signal::LocalSignaling;
 use ed25519_dalek::SigningKey;
+use freevoice_core::log::Entry;
+use freevoice_core::message::MessageContent;
+use freevoice_core::room::{Room, RoomId};
+use freevoice_core::PeerId;
+use freevoice_net::audio_mesh::AudioMesh;
+use freevoice_net::connection::{self, EstablishParams};
+use freevoice_net::path::ConnectionPath;
+use freevoice_net::room_session::{PeerLink, RoomSession};
+use freevoice_signal::LocalSignaling;
 use rand::rngs::OsRng;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -35,7 +35,7 @@ use tokio::sync::Mutex;
 /// is a *listen* address, not something a peer can ever send a packet *to*.
 /// Advertising it verbatim as our dial-back candidate means every punch
 /// from the other side goes nowhere, silently. There's no real
-/// address-discovery (`corrente_net::identify`) wired in yet — see
+/// address-discovery (`freevoice_net::identify`) wired in yet — see
 /// CLAUDE.md — so for now this substitutes the loopback address, which is
 /// at least correct for same-machine dev testing (the only case this app
 /// has actually been run against so far).
@@ -85,7 +85,7 @@ impl Session {
     }
 
     /// Joins an existing room using the `(room, owner)` pair from an
-    /// already-verified `corrente_core::invite::Invitation`.
+    /// already-verified `freevoice_core::invite::Invitation`.
     pub async fn join_room(
         signaling_server: SocketAddr,
         room_id: RoomId,

@@ -8,7 +8,7 @@
 
 use crate::signaling::{SignalError, Signaling};
 use async_trait::async_trait;
-use corrente_core::PeerId;
+use freevoice_core::PeerId;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

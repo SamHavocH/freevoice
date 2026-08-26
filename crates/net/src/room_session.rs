@@ -1,4 +1,4 @@
-//! Ties `corrente_core::RoomLog` (validated local state) to the network:
+//! Ties `freevoice_core::RoomLog` (validated local state) to the network:
 //! posting a message signs it, appends it locally, and broadcasts it to
 //! every known peer in the room — direct UDP if reachable, through a relay
 //! otherwise. Receiving is the mirror: decode bytes off the wire into an
@@ -7,13 +7,13 @@
 //! to the identical rule.
 
 use crate::relay_node;
-use corrente_core::log::{self, Entry, LogError};
-use corrente_core::message::{self, MessageContent};
-use corrente_core::reorder_buffer::ReorderBuffer;
-use corrente_core::room::Room;
-use corrente_core::room_log::{RoomLog, RoomLogError};
-use corrente_core::PeerId;
 use ed25519_dalek::SigningKey;
+use freevoice_core::log::{self, Entry, LogError};
+use freevoice_core::message::{self, MessageContent};
+use freevoice_core::reorder_buffer::ReorderBuffer;
+use freevoice_core::room::Room;
+use freevoice_core::room_log::{RoomLog, RoomLogError};
+use freevoice_core::PeerId;
 use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
@@ -27,7 +27,7 @@ pub enum SessionError {
     #[error(transparent)]
     Log(#[from] LogError),
     #[error("couldn't encode message body: {0}")]
-    Message(#[from] corrente_core::message::MessageError),
+    Message(#[from] freevoice_core::message::MessageError),
     #[error("couldn't encode entry for the wire: {0}")]
     Encode(#[from] ciborium::ser::Error<io::Error>),
     #[error("couldn't decode entry from the wire: {0}")]

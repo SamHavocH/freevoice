@@ -9,7 +9,7 @@
 //! once a peer is already relaying.
 
 use crate::relay::Allocation;
-use corrente_core::PeerId;
+use freevoice_core::PeerId;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io;

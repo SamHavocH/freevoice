@@ -1,4 +1,4 @@
-# corrente
+# freevoice
 
 [![CI](https://github.com/SamHavocH/freevoice/actions/workflows/ci.yml/badge.svg)](https://github.com/SamHavocH/freevoice/actions/workflows/ci.yml)
 
@@ -8,16 +8,13 @@ directly between machines; there is no server that holds the conversation.
 Written in Rust as a five-crate workspace. 85 automated tests, CI on Windows and Linux,
 and twelve architecture decision records in [`docs/adr/`](docs/adr/).
 
-> The GitHub repository is named `freevoice`; the project and its crates are named
-> `corrente`.
-
 ## The idea: asymmetric relay
 
 Pure peer-to-peer breaks on real networks. Two peers behind symmetric NAT cannot hole
 punch to each other, and the usual fix is a relay server — which reintroduces the
 infrastructure the design was trying to avoid.
 
-corrente pushes the relay into the peer network, but **asymmetrically**:
+freevoice pushes the relay into the peer network, but **asymmetrically**:
 
 - A peer classified as publicly reachable may forward traffic for others.
 - A peer behind hostile NAT is **never** asked to relay, because structurally it cannot.
@@ -154,7 +151,7 @@ development with C++" workload — without it there is no linker.
 ```bash
 cargo test --workspace --all-features
 cargo clippy --all-targets --all-features -- -D warnings
-cargo run -p corrente-app
+cargo run -p freevoice-app
 ```
 
 Linux additionally needs:

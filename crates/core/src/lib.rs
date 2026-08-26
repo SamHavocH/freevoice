@@ -1,4 +1,4 @@
-//! Pure domain types for corrente. No I/O, no tokio.
+//! Pure domain types for freevoice. No I/O, no tokio.
 
 pub mod identity;
 pub mod invite;

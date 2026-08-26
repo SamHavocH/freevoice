@@ -11,13 +11,13 @@ members = [
 [workspace.package]
 edition = "2021"
 license = "LGPL-3.0-only"
-repository = "https://github.com/corrente-chat/corrente"
+repository = "https://github.com/SamHavocH/freevoice"
 
 [workspace.dependencies]
-corrente-core = { path = "crates/core", version = "0.1.0" }
-corrente-net = { path = "crates/net", version = "0.1.0" }
-corrente-signal = { path = "crates/signal", version = "0.1.0" }
-corrente-audio = { path = "crates/audio", version = "0.1.0" }
+freevoice-core = { path = "crates/core", version = "0.1.0" }
+freevoice-net = { path = "crates/net", version = "0.1.0" }
+freevoice-signal = { path = "crates/signal", version = "0.1.0" }
+freevoice-audio = { path = "crates/audio", version = "0.1.0" }
 
 tokio = { version = "1", features = ["full"] }
 thiserror = "2"

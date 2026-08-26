@@ -14,7 +14,7 @@
 //! participant simply doesn't get real-time audio in this MVP — texted
 //! chat still works for them via `RoomSession`.
 
-use corrente_core::PeerId;
+use freevoice_core::PeerId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;

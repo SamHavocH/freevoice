@@ -7,19 +7,19 @@
 //! hardware, with a second real instance to talk to, to verify.
 //!
 //! The room owner's instance starts its own `LocalSignalingServer`
-//! (dev-only — see `corrente_signal`) and shows the address plus their own
+//! (dev-only — see `freevoice_signal`) and shows the address plus their own
 //! peer id once connected. A second instance joins by typing that
 //! signaling address, the room id, and the owner's peer id into the "Entrar
 //! em sala" form — there's no invite-link decode UI yet (see
-//! `corrente_core::invite`), so this is deliberately raw/manual for now.
+//! `freevoice_core::invite`), so this is deliberately raw/manual for now.
 
 mod audio_session;
 mod session;
 
-use corrente_core::room::RoomId;
-use corrente_core::PeerId;
 use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
+use freevoice_core::room::RoomId;
+use freevoice_core::PeerId;
 use session::Session;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -32,7 +32,7 @@ fn main() {
     // override (e.g. `RUST_LOG=warn` to quiet it down).
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         tracing_subscriber::EnvFilter::new(
-            "info,corrente_app=debug,corrente_net=debug,corrente_core=debug,corrente_signal=debug",
+            "info,freevoice_app=debug,freevoice_net=debug,freevoice_core=debug,freevoice_signal=debug",
         )
     });
     tracing_subscriber::fmt().with_env_filter(filter).init();
@@ -44,7 +44,11 @@ fn main() {
 /// are intentionally leaked (`mem::forget`) rather than stored — this
 /// session is meant to run for the rest of the process's life, so there's
 /// no point tracking a handle just to drop it on exit.
-fn start_audio(session: Arc<Mutex<Session>>, input_device: Option<String>, output_device: Option<String>) {
+fn start_audio(
+    session: Arc<Mutex<Session>>,
+    input_device: Option<String>,
+    output_device: Option<String>,
+) {
     let s = session.clone();
     spawn(async move {
         let (mic_stream, mic_rx) =
@@ -95,13 +99,13 @@ async fn refresh_log(session: &Arc<Mutex<Session>>, mut view: Signal<Vec<String>
         .iter()
         .map(|entry| {
             let author = entry.author;
-            match corrente_core::message::decode_body(&entry.body) {
+            match freevoice_core::message::decode_body(&entry.body) {
                 Ok(body) => match body.content {
-                    corrente_core::message::MessageContent::Text(text) => {
+                    freevoice_core::message::MessageContent::Text(text) => {
                         format!("{author}: {text}")
                     }
-                    corrente_core::message::MessageContent::Join => format!("{author} entrou"),
-                    corrente_core::message::MessageContent::Leave => format!("{author} saiu"),
+                    freevoice_core::message::MessageContent::Join => format!("{author} entrou"),
+                    freevoice_core::message::MessageContent::Leave => format!("{author} saiu"),
                 },
                 Err(_) => format!("{author}: <mensagem não decodificável>"),
             }
@@ -163,7 +167,7 @@ const CONNECT_RETRY_GAP: Duration = Duration::from_millis(400);
 async fn connect_with_retry(
     session: &Arc<Mutex<Session>>,
     peer_id: PeerId,
-) -> anyhow::Result<corrente_net::path::ConnectionPath> {
+) -> anyhow::Result<freevoice_net::path::ConnectionPath> {
     // Handles are cloned out under a brief lock; the actual network
     // exchange below never touches the session lock at all — see
     // `session::ConnectHandles`'s doc comment for why that split exists
@@ -246,10 +250,10 @@ fn App() -> Element {
     // Empty string means "system default" — resolved to `None` at
     // `start_audio` call time, which falls back to the host's default
     // device (and also falls back if a picked name later disappears, e.g.
-    // a USB headset unplugged — see `corrente_audio::capture`/`playback`'s
+    // a USB headset unplugged — see `freevoice_audio::capture`/`playback`'s
     // `find_*_device`).
-    let input_devices = use_signal(corrente_audio::capture::list_input_devices);
-    let output_devices = use_signal(corrente_audio::playback::list_output_devices);
+    let input_devices = use_signal(freevoice_audio::capture::list_input_devices);
+    let output_devices = use_signal(freevoice_audio::playback::list_output_devices);
     let mut selected_input = use_signal(String::new);
     let mut selected_output = use_signal(String::new);
 
@@ -261,7 +265,7 @@ fn App() -> Element {
         busy.set(true);
         tracing::info!("Criar sala clicked");
         spawn(async move {
-            let server = match corrente_signal::LocalSignalingServer::bind("127.0.0.1:0").await {
+            let server = match freevoice_signal::LocalSignalingServer::bind("127.0.0.1:0").await {
                 Ok(s) => s,
                 Err(e) => {
                     tracing::error!(%e, "local signaling bind failed");
@@ -385,7 +389,7 @@ fn App() -> Element {
 
     rsx! {
         div {
-            h1 { "corrente" }
+            h1 { "freevoice" }
             p { style: "white-space: pre-line", "{status}" }
             p {
                 "Fone de ouvido obrigatório — cancelamento de eco ainda não implementado (ver ADR 0006)."
