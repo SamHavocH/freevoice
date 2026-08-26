@@ -120,6 +120,9 @@ pub struct LocalSignaling {
 }
 
 impl LocalSignaling {
+    // Cold path, once per signaling session. See the size note on
+    // `SignalError` for why the variant is not boxed.
+    #[allow(clippy::result_large_err)]
     pub async fn connect(server_addr: SocketAddr, self_id: PeerId) -> Result<Self, SignalError> {
         let url = format!("ws://{server_addr}");
         let (ws, _) = tokio_tungstenite::connect_async(url)

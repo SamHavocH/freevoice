@@ -3,6 +3,11 @@
 //! async glue tying together `wire`, `holepunch`, and `transport` — the
 //! algorithmic pieces are tested in isolation in their own modules.
 
+// Every function here returns `Result<_, SignalError>`, and every one of them
+// runs once per connection attempt rather than per frame. See the size note on
+// `SignalError` for why the variant is not boxed.
+#![allow(clippy::result_large_err)]
+
 use crate::holepunch::dial_delay;
 use crate::path::{log_path_used, ConnectionPath};
 use crate::relay_node;
